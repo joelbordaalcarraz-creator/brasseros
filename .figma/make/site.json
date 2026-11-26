@@ -1,0 +1,10 @@
+{
+  "description": "Pide pollo, broaster y parrillas a domicilio, explora precios y promociones, paga fácilmente y comparte tu ubicación para recibir tu pedido.",
+  "robots": {
+    "index": false
+  },
+  "accessibility": {
+    "addBypassLinks": false,
+    "ignoreReducedMotion": false
+  }
+}
