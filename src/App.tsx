@@ -1,5 +1,7 @@
 import { useEffect, useState } from "react";
 import type { FormEvent, ReactNode } from "react";
+import type { User as SupabaseAuthUser } from "@supabase/supabase-js";
+import { isSupabaseConfigured, supabase } from "./lib/supabase";
 
 type IconName =
   | "bag"
@@ -260,7 +262,19 @@ function CategoryIcon({ type }: { type: string }) {
 }
 const money = (n: number) => `S/ ${n.toFixed(2)}`;
 type Cart = Record<number, number>;
-type User = { role: "admin" | "caja" | "usuario"; name: string };
+type User = {
+  role: "admin" | "caja" | "gerente" | "usuario";
+  name: string;
+  authUserId?: string;
+};
+type StaffAccount = {
+  id: string;
+  email: string;
+  first_name: string;
+  last_name: string;
+  role: "cashier" | "admin";
+  created_at: string;
+};
 type CustomerDetails = {
   name: string;
   surname: string;
@@ -304,6 +318,13 @@ const cashierStatusLabel: Record<CashierOrderStatus, string> = {
   onTheWay: "Pedido en camino",
   delivered: "Pedido entregado",
 };
+const customerTrackingSteps: { status: CashierOrderStatus; title: string }[] = [
+  { status: "new", title: "Pedido recibido" },
+  { status: "accepted", title: "Pedido aceptado" },
+  { status: "riderRequested", title: "Motorizado solicitado" },
+  { status: "onTheWay", title: "Pedido en camino" },
+  { status: "delivered", title: "Pedido entregado" },
+];
 const cashierWorkflow: { status: CashierOrderStatus; title: string }[] = [
   { status: "new", title: "Pedidos ingresados" },
   { status: "accepted", title: "Pedidos aceptados" },
@@ -339,6 +360,25 @@ function isCashierOrder(value: unknown): value is CashierOrder {
       value.payment === "Plin" ||
       value.payment === "Visa" ||
       value.payment === "Efectivo")
+  );
+}
+
+function isStaffAccount(value: unknown): value is StaffAccount {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    "id" in value &&
+    typeof value.id === "string" &&
+    "email" in value &&
+    typeof value.email === "string" &&
+    "first_name" in value &&
+    typeof value.first_name === "string" &&
+    "last_name" in value &&
+    typeof value.last_name === "string" &&
+    "role" in value &&
+    (value.role === "cashier" || value.role === "admin") &&
+    "created_at" in value &&
+    typeof value.created_at === "string"
   );
 }
 
@@ -457,16 +497,151 @@ function CheckoutProgress({ activeStep }: { activeStep: number }) {
   );
 }
 
+type AuthPage = "login" | "signup" | "terms" | "privacy";
+
+const authPageRoutes: Record<AuthPage, string> = {
+  login: "#/",
+  signup: "#/registro",
+  terms: "#/terminos-y-condiciones",
+  privacy: "#/politica-de-privacidad",
+};
+
+function getAuthPageFromHash(): AuthPage {
+  switch (window.location.hash) {
+    case "#/registro":
+      return "signup";
+    case "#/terminos-y-condiciones":
+      return "terms";
+    case "#/politica-de-privacidad":
+      return "privacy";
+    default:
+      return "login";
+  }
+}
+
+function LegalPage({ page }: { page: "terms" | "privacy" }) {
+  const isTerms = page === "terms";
+  return (
+    <main className="login-page legal-page">
+      <div className="login-shell legal-shell">
+        <section className="login-panel legal-panel">
+          <a className="legal-brand" href="#/" aria-label="Volver a iniciar sesión">
+            <span className="login-panel-icon">
+              <Icon name="flame" size={27} />
+            </span>
+            <span className="eyebrow">BRASA & FUEGO</span>
+          </a>
+          <span className="eyebrow">INFORMACIÓN PARA CLIENTES</span>
+          <h2>{isTerms ? "Términos y condiciones" : "Política de privacidad"}</h2>
+          <p className="legal-updated">Última actualización: 26 de noviembre de 2026</p>
+
+          {isTerms ? (
+            <div className="legal-copy">
+              <p>
+                Estos términos describen el uso de la aplicación Brasa & Fuego para consultar el
+                menú, crear una cuenta y preparar pedidos.
+              </p>
+              <h3>Cuenta y acceso</h3>
+              <p>
+                Proporciona datos correctos y mantén protegidas tus credenciales. Cada persona es
+                responsable del uso que se haga desde su cuenta. Los permisos de Caja,
+                Administración y Gerencia son asignados por el negocio.
+              </p>
+              <h3>Menú, precios y pedidos</h3>
+              <p>
+                Los productos y precios que aparecen pueden cambiar. Un pedido solo se considera
+                confirmado cuando el negocio lo acepta por sus canales habilitados. La selección de
+                productos en esta versión es una demostración: no se envía un pedido real ni se
+                procesa un cobro.
+              </p>
+              <h3>Uso adecuado</h3>
+              <p>
+                No intentes acceder a cuentas ajenas, evadir los permisos asignados ni interferir
+                con el funcionamiento de la aplicación.
+              </p>
+              <h3>Disponibilidad y cambios</h3>
+              <p>
+                La aplicación puede modificarse o dejar de estar disponible durante tareas de
+                mantenimiento. Estos términos podrán actualizarse; la versión vigente estará
+                publicada en esta página.
+              </p>
+            </div>
+          ) : (
+            <div className="legal-copy">
+              <p>
+                Esta política explica qué información utiliza Brasa & Fuego al iniciar sesión y
+                navegar por esta versión de la aplicación.
+              </p>
+              <h3>Información de cuenta</h3>
+              <p>
+                Para registrarte podemos recibir tu nombre y correo electrónico. Si ingresas con
+                Google, Supabase Auth recibe los datos básicos autorizados por tu cuenta de Google.
+                La contraseña es gestionada por Supabase Auth y no se guarda en el código de la
+                aplicación.
+              </p>
+              <h3>Datos guardados en este dispositivo</h3>
+              <p>
+                Los datos del perfil que ingresas, como teléfono, dirección y referencia, pueden
+                guardarse en el almacenamiento local del navegador. Los pedidos y cierres de caja
+                de esta demostración también se guardan localmente y no se comparten entre
+                dispositivos.
+              </p>
+              <h3>Uso, proveedores y seguridad</h3>
+              <p>
+                La información se utiliza para permitir el acceso y mostrar las funciones de la
+                aplicación. Supabase presta el servicio de autenticación; Google interviene cuando
+                eliges iniciar sesión con Google. No ingreses números completos de tarjeta: esta
+                versión no procesa pagos.
+              </p>
+              <h3>Control de tus datos</h3>
+              <p>
+                Puedes borrar los datos locales limpiando el almacenamiento del navegador. Para
+                solicitar cambios o eliminación de tu cuenta de autenticación, contacta al
+                responsable del proyecto Brasa & Fuego.
+              </p>
+            </div>
+          )}
+
+          <nav className="legal-page-links" aria-label="Navegación de cuenta">
+            <a href="#/">Volver a iniciar sesión</a>
+            <a href="#/registro">Crear cuenta</a>
+          </nav>
+          <nav className="auth-legal-links legal-document-links" aria-label="Documentos legales">
+            <a href={authPageRoutes.terms} aria-current={isTerms ? "page" : undefined}>
+              Términos y condiciones
+            </a>
+            <span aria-hidden="true">·</span>
+            <a href={authPageRoutes.privacy} aria-current={!isTerms ? "page" : undefined}>
+              Política de privacidad
+            </a>
+          </nav>
+        </section>
+      </div>
+      <p className="login-page-footer">BRASA & FUEGO · HECHO A FUEGO LENTO</p>
+    </main>
+  );
+}
+
 export default function App() {
   const [products, setProducts] = useState(initialProducts);
   const [category, setCategory] = useState("Todos");
   const [categoryMenuOpen, setCategoryMenuOpen] = useState(false);
   const [search, setSearch] = useState("");
   const [cart, setCart] = useState<Cart>({});
-  const [modal, setModal] = useState<
-    "cart" | "checkout" | "location" | "orders" | "profile" | null
-  >(null);
+  const [modal, setModal] = useState<"cart" | "checkout" | "orders" | "profile" | null>(null);
   const [user, setUser] = useState<User | null>(null);
+  const [authLoading, setAuthLoading] = useState(isSupabaseConfigured);
+  const [googleLoginLoading, setGoogleLoginLoading] = useState(false);
+  const [authPage, setAuthPage] = useState<AuthPage>(() => getAuthPageFromHash());
+  const [authSubmitting, setAuthSubmitting] = useState(false);
+  const [authMessage, setAuthMessage] = useState("");
+  const [staffAccounts, setStaffAccounts] = useState<StaffAccount[]>([]);
+  const [staffEmail, setStaffEmail] = useState("");
+  const [staffRole, setStaffRole] = useState<StaffAccount["role"]>("cashier");
+  const [staffLoading, setStaffLoading] = useState(false);
+  const [staffSubmitting, setStaffSubmitting] = useState(false);
+  const [staffSuccess, setStaffSuccess] = useState("");
+  const [staffError, setStaffError] = useState("");
   const [loadedCashierData] = useState(loadCashierData);
   const [loadedCustomerProfile] = useState(loadCustomerProfile);
   const [cashierOrders, setCashierOrders] = useState(loadedCashierData.orders);
@@ -487,8 +662,6 @@ export default function App() {
   const [toast, setToast] = useState("");
   const [orderNote, setOrderNote] = useState("");
   const [delivery, setDelivery] = useState(true);
-  const [mapPin, setMapPin] = useState({ x: 50, y: 48 });
-  const [mapPinSelected, setMapPinSelected] = useState(false);
   const items = products.filter((p) => cart[p.id] > 0);
   const quantity = Object.values(cart).reduce((a, b) => a + b, 0);
   const subtotal = items.reduce((s, p) => s + p.price * cart[p.id], 0);
@@ -506,6 +679,148 @@ export default function App() {
       (category === "Todos" || p.category === category) &&
       `${p.name} ${p.description}`.toLowerCase().includes(search.toLowerCase()),
   );
+  useEffect(() => {
+    function syncAuthPage() {
+      setAuthPage(getAuthPageFromHash());
+      setLoginError("");
+    }
+
+    window.addEventListener("hashchange", syncAuthPage);
+    return () => window.removeEventListener("hashchange", syncAuthPage);
+  }, []);
+
+  function navigateAuthPage(page: AuthPage, preserveMessage = false) {
+    if (!preserveMessage) setAuthMessage("");
+    setLoginError("");
+    setAuthPage(page);
+    if (window.location.hash !== authPageRoutes[page]) {
+      window.location.hash = authPageRoutes[page];
+    }
+  }
+
+  async function refreshManagerAccounts(isActive: () => boolean = () => true) {
+    if (!supabase) return;
+    setStaffLoading(true);
+    setStaffError("");
+    try {
+      const { data, error } = await supabase.rpc("manager_list_accounts");
+      if (!isActive()) return;
+      if (error) {
+        setStaffError(`No se pudieron cargar las cuentas: ${error.message}`);
+      } else if (!Array.isArray(data) || !data.every(isStaffAccount)) {
+        setStaffError("Supabase devolvió una lista de cuentas con un formato no válido.");
+      } else {
+        setStaffAccounts(data);
+      }
+    } catch (error) {
+      if (isActive()) {
+        const message = error instanceof Error ? error.message : String(error);
+        setStaffError(`No se pudieron cargar las cuentas: ${message}`);
+      }
+    } finally {
+      if (isActive()) setStaffLoading(false);
+    }
+  }
+
+  useEffect(() => {
+    if (!supabase) {
+      setAuthLoading(false);
+      return;
+    }
+    const client = supabase;
+
+    let active = true;
+    let requestedUserId: string | null = null;
+
+    async function syncProfile(authUser: SupabaseAuthUser, expectedUserId: string) {
+      const profileClient = supabase;
+      if (!profileClient) return;
+      const { data: profile, error } = await profileClient
+        .from("profiles")
+        .select("role, first_name, last_name")
+        .eq("id", authUser.id)
+        .maybeSingle();
+
+      if (!active || requestedUserId !== expectedUserId) return;
+      if (error) {
+        setLoginError(`No se pudo cargar tu perfil de Supabase: ${error.message}`);
+        setAuthLoading(false);
+        return;
+      }
+      if (!profile) {
+        setLoginError("No se encontró tu perfil. Verifica que ejecutaste el esquema de Supabase.");
+        setAuthLoading(false);
+        return;
+      }
+
+      const role =
+        profile.role === "admin"
+          ? "admin"
+          : profile.role === "cashier"
+            ? "caja"
+            : profile.role === "manager"
+              ? "gerente"
+              : profile.role === "customer"
+                ? "usuario"
+                : null;
+      if (!role) {
+        setLoginError("Tu cuenta no tiene un rol habilitado en esta aplicación.");
+        setAuthLoading(false);
+        return;
+      }
+
+      const profileName = [profile.first_name, profile.last_name].filter(Boolean).join(" ").trim();
+      const metadataName =
+        authUser.user_metadata.full_name || authUser.user_metadata.name || authUser.email;
+      setUser({
+        role,
+        name: profileName || metadataName || "Cliente",
+        authUserId: authUser.id,
+      });
+      navigateAuthPage("login");
+      setLoginError("");
+      setAuthLoading(false);
+    }
+
+    const {
+      data: { subscription },
+    } = client.auth.onAuthStateChange((_event, session) => {
+      if (!session) {
+        requestedUserId = null;
+        setUser(null);
+        setAuthLoading(false);
+        return;
+      }
+
+      requestedUserId = session.user.id;
+      setAuthLoading(true);
+      window.setTimeout(() => {
+        void syncProfile(session.user, session.user.id);
+      }, 0);
+    });
+
+    return () => {
+      active = false;
+      subscription.unsubscribe();
+    };
+  }, []);
+
+  useEffect(() => {
+    if (user?.role !== "gerente" || !supabase) {
+      setStaffAccounts([]);
+      setStaffError("");
+      setStaffLoading(false);
+      return;
+    }
+
+    let active = true;
+    void refreshManagerAccounts(() => active);
+
+    return () => {
+      active = false;
+    };
+  }, [user?.role]);
+
   function notify(message: string) {
     setToast(message);
     window.setTimeout(() => setToast(""), 3000);
@@ -547,9 +862,6 @@ export default function App() {
   }, []);
   function changeQty(id: number, delta: number) {
     setCart((c) => ({ ...c, [id]: Math.max(0, (c[id] || 0) + delta) }));
-  }
-  function goMenu() {
-    document.getElementById("carta")?.scrollIntoView({ behavior: "smooth" });
   }
   function goHome() {
     setModal(null);
@@ -593,11 +905,145 @@ export default function App() {
       notify("¡Bienvenido a Brasa & Fuego!");
     } else setLoginError("Revisa el usuario y la contraseña de demostración.");
   }
-  function loginWithGoogleDemo() {
-    setUser({ role: "usuario", name: "Cliente de Google (demo)" });
-    setModal(null);
+  async function submitSupabaseAuth(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!supabase) {
+      setLoginError("Configura Supabase para crear una cuenta o iniciar sesión.");
+      return;
+    }
+
+    const formData = new FormData(event.currentTarget);
+    const email = String(formData.get("email")).trim();
+    const password = String(formData.get("password"));
     setLoginError("");
-    notify("Acceso de demostración; no se verificó una cuenta de Google.");
+    setAuthMessage("");
+    setAuthSubmitting(true);
+
+    try {
+      if (authPage === "login") {
+        const { error } = await supabase.auth.signInWithPassword({ email, password });
+        if (error) setLoginError(`No se pudo iniciar sesión: ${error.message}`);
+        return;
+      }
+
+      const firstName = String(formData.get("first_name")).trim();
+      const lastName = String(formData.get("last_name")).trim();
+      const { data, error } = await supabase.auth.signUp({
+        email,
+        password,
+        options: {
+          data: { first_name: firstName, last_name: lastName },
+          emailRedirectTo: window.location.origin,
+        },
+      });
+      if (error) {
+        setLoginError(`No se pudo crear la cuenta: ${error.message}`);
+        return;
+      }
+      if (!data.session) {
+        setAuthMessage(
+          "Cuenta creada. Revisa tu correo y confirma la dirección antes de iniciar sesión.",
+        );
+        navigateAuthPage("login", true);
+      }
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      setLoginError(`No se pudo completar la solicitud: ${message}`);
+    } finally {
+      setAuthSubmitting(false);
+    }
+  }
+
+  async function loginWithGoogle() {
+    const client = supabase;
+    if (!client) {
+      setLoginError("Configura la URL y la clave pública de Supabase en .env.");
+      return;
+    }
+
+    setLoginError("");
+    setGoogleLoginLoading(true);
+    const { error } = await client.auth.signInWithOAuth({
+      provider: "google",
+      options: { redirectTo: window.location.origin },
+    });
+    if (error) {
+      setGoogleLoginLoading(false);
+      setLoginError(`No se pudo iniciar sesión con Google: ${error.message}`);
+    }
+  }
+  async function logout() {
+    setModal(null);
+    if (user?.authUserId && supabase) {
+      const { error } = await supabase.auth.signOut();
+      if (error) {
+        notify(`No se pudo cerrar la sesión: ${error.message}`);
+        return;
+      }
+    }
+    setUser(null);
+    navigateAuthPage("login");
+  }
+  async function inviteOrAssignStaff(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!supabase) {
+      setStaffError("Supabase no está configurado.");
+      return;
+    }
+
+    const email = staffEmail.trim().toLowerCase();
+    if (!email) {
+      setStaffError("Ingresa el correo electrónico de la cuenta.");
+      return;
+    }
+
+    setStaffSubmitting(true);
+    setStaffError("");
+    setStaffSuccess("");
+    try {
+      const { data, error } = await supabase.functions.invoke("manage-staff", {
+        body: { email, role: staffRole },
+      });
+      if (error) {
+        let message = error.message;
+        if ("context" in error && error.context instanceof Response) {
+          try {
+            const body: unknown = await error.context.clone().json();
+            if (
+              typeof body === "object" &&
+              body !== null &&
+              "error" in body &&
+              typeof body.error === "string"
+            ) {
+              message = body.error;
+            }
+          } catch {
+            message = error.message;
+          }
+        }
+        setStaffError(`No se pudo gestionar la cuenta: ${message}`);
+      } else if (
+        typeof data !== "object" ||
+        data === null ||
+        !("action" in data) ||
+        (data.action !== "invited" && data.action !== "assigned")
+      ) {
+        setStaffError("La función de Supabase devolvió una respuesta no válida.");
+      } else {
+        setStaffEmail("");
+        setStaffSuccess(
+          data.action === "invited"
+            ? `Se envió una invitación a ${email}.`
+            : `Se asignó el rol de ${staffRole === "cashier" ? "Caja" : "administrador"} a ${email}.`,
+        );
+        await refreshManagerAccounts();
+      }
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      setStaffError(`No se pudo gestionar la cuenta: ${message}`);
+    } finally {
+      setStaffSubmitting(false);
+    }
   }
   function addCashierOrder(order: Omit<CashierOrder, "id" | "status">) {
     setCashierOrders((orders) => [{ ...order, id: Date.now(), status: "new" }, ...orders]);
@@ -749,7 +1195,28 @@ export default function App() {
     </>
   );
 
+  if (!user && authLoading) {
+    return (
+      <main className="login-page">
+        <div className="login-shell">
+          <section className="login-panel">
+            <div className="login-panel-icon" role="img" aria-label="Logotipo de Brasa y Fuego">
+              <Icon name="flame" size={28} />
+            </div>
+            <h2>Verificando tu sesión</h2>
+            <p className="modal-description">Un momento, estamos comprobando tu cuenta.</p>
+          </section>
+        </div>
+      </main>
+    );
+  }
+
+  if (!user && (authPage === "terms" || authPage === "privacy")) {
+    return <LegalPage page={authPage} />;
+  }
+
   if (!user) {
+    const isSignupPage = authPage === "signup";
     return (
       <main className="login-page">
         <div className="login-shell">
@@ -758,67 +1225,178 @@ export default function App() {
               <Icon name="flame" size={28} />
             </div>
             <span className="eyebrow">BIENVENIDO A LA BUENA BRASA</span>
-            <h2>Inicia sesión</h2>
+            <h2>{isSignupPage ? "Crea tu cuenta" : "Inicia sesión"}</h2>
             <p className="modal-description">
-              Ingresa con tu cuenta para explorar la carta y realizar tu pedido.
+              {isSignupPage
+                ? "Regístrate para guardar tus datos y realizar pedidos."
+                : "Ingresa con tu cuenta para explorar la carta y realizar tu pedido."}
             </p>
-            <form onSubmit={login} className="form-stack">
-              <label>
-                Usuario
-                <input
-                  name="account"
-                  required
-                  placeholder="Ingresa tu usuario"
-                  autoComplete="username"
-                />
-              </label>
-              <label>
-                Contraseña
-                <input
-                  name="password"
-                  type="password"
-                  required
-                  placeholder="Ingresa tu contraseña"
-                  autoComplete="current-password"
-                />
-              </label>
-              {loginError && (
-                <p className="form-error" role="alert">
-                  {loginError}
-                </p>
-              )}
-              <button className="primary" type="submit">
-                Ingresar <Icon name="arrow" size={17} />
-              </button>
-            </form>
-            <div className="login-divider" aria-hidden="true">
-              <span>o</span>
-            </div>
+            {isSupabaseConfigured ? (
+              <>
+                <form onSubmit={submitSupabaseAuth} className="form-stack">
+                  {isSignupPage && (
+                    <div className="form-row">
+                      <label>
+                        Nombres
+                        <input
+                          name="first_name"
+                          required
+                          autoComplete="given-name"
+                          placeholder="Tus nombres"
+                        />
+                      </label>
+                      <label>
+                        Apellidos
+                        <input
+                          name="last_name"
+                          required
+                          autoComplete="family-name"
+                          placeholder="Tus apellidos"
+                        />
+                      </label>
+                    </div>
+                  )}
+                  <label>
+                    Correo electrónico
+                    <input
+                      name="email"
+                      type="email"
+                      required
+                      autoComplete="email"
+                      placeholder="nombre@correo.com"
+                    />
+                  </label>
+                  <label>
+                    Contraseña
+                    <input
+                      name="password"
+                      type="password"
+                      required
+                      minLength={isSignupPage ? 8 : undefined}
+                      autoComplete={isSignupPage ? "new-password" : "current-password"}
+                      placeholder={isSignupPage ? "Mínimo 8 caracteres" : "Tu contraseña"}
+                    />
+                  </label>
+                  {loginError && (
+                    <p className="form-error" role="alert">
+                      {loginError}
+                    </p>
+                  )}
+                  {authMessage && (
+                    <p className="auth-success-message" role="status">
+                      {authMessage}
+                    </p>
+                  )}
+                  <button className="primary" type="submit" disabled={authSubmitting}>
+                    {authSubmitting
+                      ? "Un momento..."
+                      : isSignupPage
+                        ? "Crear cuenta"
+                        : "Ingresar"}
+                    {!authSubmitting && <Icon name="arrow" size={17} />}
+                  </button>
+                </form>
+                <div className="login-divider" aria-hidden="true">
+                  <span>o</span>
+                </div>
+              </>
+            ) : (
+              <>
+                {isSignupPage ? (
+                  <p className="form-error" role="alert">
+                    El registro requiere configurar Supabase.
+                  </p>
+                ) : (
+                  <>
+                    <form onSubmit={login} className="form-stack">
+                      <label>
+                        Usuario
+                        <input
+                          name="account"
+                          required
+                          placeholder="Ingresa tu usuario"
+                          autoComplete="username"
+                        />
+                      </label>
+                      <label>
+                        Contraseña
+                        <input
+                          name="password"
+                          type="password"
+                          required
+                          placeholder="Ingresa tu contraseña"
+                          autoComplete="current-password"
+                        />
+                      </label>
+                      {loginError && (
+                        <p className="form-error" role="alert">
+                          {loginError}
+                        </p>
+                      )}
+                      <button className="primary" type="submit">
+                        Ingresar <Icon name="arrow" size={17} />
+                      </button>
+                    </form>
+                    <div className="login-divider" aria-hidden="true">
+                      <span>o</span>
+                    </div>
+                  </>
+                )}
+              </>
+            )}
             <button
-              className="google-demo-button"
+              className="google-auth-button"
               type="button"
-              onClick={loginWithGoogleDemo}
-              aria-label="Continuar con Google, modo demostración"
+              onClick={() => void loginWithGoogle()}
+              disabled={!isSupabaseConfigured || googleLoginLoading}
+              aria-label={isSignupPage ? "Registrarse con Google" : "Continuar con Google"}
             >
-              <span className="google-demo-mark" aria-hidden="true">
+              <span className="google-auth-mark" aria-hidden="true">
                 G
               </span>
-              <span>Continuar con Google</span>
-              <span className="google-demo-badge">DEMO</span>
+              <span>
+                {googleLoginLoading
+                  ? "Conectando con Google..."
+                  : isSignupPage
+                    ? "Registrarse con Google"
+                    : "Continuar con Google"}
+              </span>
+              <span aria-hidden="true" />
             </button>
-            <div className="demo-box">
-              <b>Accesos de demostración</b>
-              <span>
-                Administrador: <code>admin / admin123</code>
-              </span>
-              <span>
-                Caja: <code>caja / caja123</code>
-              </span>
-              <span>
-                Cliente: <code>usuario / usuario123</code>
-              </span>
-              <p>Esta es una demostración; no se procesan pedidos ni pagos reales.</p>
-            </div>
+            {!isSupabaseConfigured && (
+              <div className="demo-box">
+                <b>Accesos de demostración</b>
+                <span>
+                  Administrador: <code>admin / admin123</code>
+                </span>
+                <span>
+                  Caja: <code>caja / caja123</code>
+                </span>
+                <span>
+                  Cliente: <code>usuario / usuario123</code>
+                </span>
+                <p>Configura Supabase para habilitar el inicio de sesión con Google.</p>
+              </div>
+            )}
+            <nav className="auth-page-links" aria-label="Cuenta y documentos legales">
+              <p>
+                <span>{isSignupPage ? "¿Ya tienes cuenta?" : "¿Aún no tienes cuenta?"}</span>
+                <a
+                  href={isSignupPage ? authPageRoutes.login : authPageRoutes.signup}
+                  onClick={() => {
+                    setLoginError("");
+                    setAuthMessage("");
+                  }}
+                >
+                  {isSignupPage ? "Iniciar sesión" : "Crear cuenta"}
+                </a>
+              </p>
+              <div className="auth-legal-links">
+                <a href={authPageRoutes.terms}>Términos y condiciones</a>
+                <span aria-hidden="true">·</span>
+                <a href={authPageRoutes.privacy}>Política de privacidad</a>
+              </div>
+            </nav>
           </section>
         </div>
         <p className="login-page-footer">BRASA & FUEGO · HECHO A FUEGO LENTO</p>
@@ -826,11 +1404,15 @@ export default function App() {
     );
   }
 
+  const hasManagementLayout = user.role === "admin" || user.role === "gerente";
+
   return (
     <div
       className={
-        user.role === "admin"
-          ? "admin-session"
+        hasManagementLayout
+          ? user.role === "gerente"
+            ? "manager-session"
+            : "admin-session"
           : user.role === "caja"
             ? "cashier-session"
             : "app app-with-floating-cart"
@@ -854,27 +1436,10 @@ export default function App() {
               BRASA<span className="amp">&</span>FUEGO<small>POLLERÍA · BROASTER · PARRILLAS</small>
             </span>
           </a>
-          <nav>
-            <a className="active" href="#carta">
-              Nuestra carta
-            </a>
-          </nav>
           <div className="header-actions">
-            <button className="location-button" onClick={() => setModal("location")}>
-              <Icon name="pin" size={19} />
-              <span>
-                ¿A dónde lo llevamos?
-                <b>
-                  {details.address || "Ingresa tu dirección"} <span>⌄</span>
-                </b>
-              </span>
-            </button>
             <button
               className="customer-logout"
-              onClick={() => {
-                setModal(null);
-                setUser(null);
-              }}
+              onClick={() => void logout()}
             >
               Salir <Icon name="arrow" size={15} />
             </button>
@@ -883,47 +1448,6 @@ export default function App() {
       </header>
 
       <main className="page-container">
-        <section className="hero">
-          <img
-            className="hero-photo"
-            src={chicken}
-            alt="Pollo a la brasa recién hecho con papas doradas, ensalada y ají de la casa"
-          />
-          <div className="hero-overlay" />
-          <div className="hero-content">
-            <div className="hero-eyebrow">
-              <span /> EL VERDADERO SABOR A BRASA
-            </div>
-            <h1>
-              El fuego nos une.
-              <br />
-              El sabor nos <em>define.</em>
-            </h1>
-            <p>
-              Pollos doraditos, broaster crocante y parrillas
-              <br className="desktop-break" /> en su punto. De nuestra brasa a tu mesa.
-            </p>
-            <button className="primary hero-button" onClick={goMenu}>
-              Pide tu favorito <Icon name="arrow" size={19} />
-            </button>
-            <div className="hero-features">
-              <span>
-                <Icon name="clock" size={17} /> 35–50 min
-              </span>
-              <span>
-                <Icon name="flame" size={17} /> Recién preparado
-              </span>
-              <span>
-                <Icon name="star" size={16} /> Sabor de casa
-              </span>
-            </div>
-          </div>
-          <div className="hero-stamp">
-            <Icon name="flame" size={22} />
-            <b>100%</b>
-            <span>HECHO A LA BRASA</span>
-          </div>
-        </section>
         <div className="service-strip">
           <span>
             <i className="status-dot" />
@@ -1153,7 +1677,7 @@ export default function App() {
                 BRASA<span className="amp">&</span>FUEGO<small>PANEL DE CAJA</small>
               </span>
             </a>
-            <button className="text-button" onClick={() => setUser(null)}>
+            <button className="text-button" onClick={() => void logout()}>
               Cerrar sesión <Icon name="arrow" size={16} />
             </button>
           </header>
@@ -1405,36 +1929,38 @@ export default function App() {
         </>
       )}
 
-      {(user.role === "admin" || modal) && (
+      {(hasManagementLayout || modal) && (
         <>
-          {user.role === "admin" && (
+          {hasManagementLayout && (
             <header className="admin-page-header">
-              <a className="brand" href="#" aria-label="Brasa y Fuego administración">
+              <a
+                className="brand"
+                href="#"
+                aria-label={`Brasa y Fuego ${user.role === "gerente" ? "gerencia" : "administración"}`}
+              >
                 <span className="brand-mark">
-                  <Icon name="flame" size={27} />
+                  <Icon name={user.role === "gerente" ? "user" : "flame"} size={27} />
                 </span>
                 <span>
-                  BRASA<span className="amp">&</span>FUEGO<small>ADMINISTRACIÓN</small>
+                  BRASA<span className="amp">&</span>FUEGO
+                  <small>{user.role === "gerente" ? "PANEL GERENTE" : "ADMINISTRACIÓN"}</small>
                 </span>
               </a>
               <button
                 className="text-button"
-                onClick={() => {
-                  setUser(null);
-                  setModal(null);
-                }}
+                onClick={() => void logout()}
               >
                 Cerrar sesión <Icon name="arrow" size={16} />
               </button>
             </header>
           )}
         <main
-          className={user.role === "admin" ? "admin-page-content" : "modal-backdrop"}
-          onClick={user.role === "admin" ? undefined : () => setModal(null)}
+          className={hasManagementLayout ? "admin-page-content" : "modal-backdrop"}
+          onClick={hasManagementLayout ? undefined : () => setModal(null)}
         >
           <section
             className={
-              user.role === "admin"
+              hasManagementLayout
                 ? "admin-panel-view"
                 : `modal ${
                     modal === "cart"
@@ -1446,82 +1972,25 @@ export default function App() {
                           : ""
                   }`
             }
-            role={user.role === "admin" ? undefined : "dialog"}
-            aria-modal={user.role === "admin" ? undefined : true}
+            role={hasManagementLayout ? undefined : "dialog"}
+            aria-modal={hasManagementLayout ? undefined : true}
             aria-label={
-              user.role === "admin"
+              hasManagementLayout
                 ? undefined
-                : modal === "location"
-                  ? "Dirección de entrega"
-                  : modal === "cart"
-                    ? "Tu carrito"
-                    : modal === "orders"
-                      ? "Mis pedidos"
-                      : modal === "profile"
-                        ? "Perfil del cliente"
-                        : "Completar pedido"
+                : modal === "cart"
+                  ? "Tu carrito"
+                  : modal === "orders"
+                    ? "Mis pedidos"
+                    : modal === "profile"
+                      ? "Perfil del cliente"
+                      : "Completar pedido"
             }
-            onClick={user.role === "admin" ? undefined : (e) => e.stopPropagation()}
+            onClick={hasManagementLayout ? undefined : (e) => e.stopPropagation()}
           >
-            {user.role !== "admin" && (
+            {!hasManagementLayout && (
               <button className="modal-close" onClick={() => setModal(null)} aria-label="Cerrar">
                 <Icon name="close" />
               </button>
-            )}
-            {modal === "location" && (
-              <>
-                <div className="modal-icon">
-                  <Icon name="pin" size={26} />
-                </div>
-                <h2>¿A dónde va tu antojo?</h2>
-                <p className="modal-description">Indícanos tu dirección para la entrega.</p>
-                <form
-                  className="form-stack"
-                  onSubmit={(e) => {
-                    e.preventDefault();
-                    setModal(null);
-                    notify("Dirección agregada a tu pedido");
-                  }}
-                >
-                  <label>
-                    Dirección completa
-                    <input
-                      value={details.address}
-                      onChange={(e) => setDetails({ ...details, address: e.target.value })}
-                      required
-                      placeholder="Av. / Calle, número, distrito y ciudad"
-                    />
-                  </label>
-                  <label>
-                    Referencia
-                    <input
-                      value={details.reference}
-                      onChange={(e) => setDetails({ ...details, reference: e.target.value })}
-                      placeholder="Piso, departamento o punto de referencia"
-                    />
-                  </label>
-                  {details.address && (
-                    <>
-                      <a
-                        className="map-link"
-                        href={`https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(details.address)}`}
-                        target="_blank"
-                        rel="noreferrer"
-                      >
-                        <Icon name="pin" size={17} /> Ver esta dirección en Google Maps{" "}
-                        <Icon name="arrow" size={15} />
-                      </a>
-                      <p className="field-hint">
-                        Se abrirá Google Maps para que verifiques la dirección. Esta demo no captura
-                        un pin del mapa.
-                      </p>
-                    </>
-                  )}
-                  <button className="primary">
-                    Usar esta dirección <Icon name="check" size={17} />
-                  </button>
-                </form>
-              </>
             )}
             {modal === "profile" && (
               <>
@@ -1566,27 +2035,6 @@ export default function App() {
                       onChange={(event) => setDetails({ ...details, phone: event.target.value })}
                       placeholder="Ej. 987 654 321"
                       autoComplete="tel"
-                    />
-                  </label>
-                  <label>
-                    Dirección completa <span className="optional">(opcional)</span>
-                    <input
-                      value={details.address}
-                      onChange={(event) =>
-                        setDetails({ ...details, address: event.target.value })
-                      }
-                      placeholder="Calle, número, distrito y ciudad"
-                      autoComplete="street-address"
-                    />
-                  </label>
-                  <label>
-                    Referencia <span className="optional">(opcional)</span>
-                    <input
-                      value={details.reference}
-                      onChange={(event) =>
-                        setDetails({ ...details, reference: event.target.value })
-                      }
-                      placeholder="Departamento, piso o punto de referencia"
                     />
                   </label>
                   {profileStorageError && (
@@ -1637,25 +2085,49 @@ export default function App() {
                   </div>
                 ) : customerOrders.length ? (
                   <div className="customer-orders-list">
-                    {customerOrders.map((order) => (
-                      <article className="customer-order-card" key={order.id}>
-                        <div className="customer-order-heading">
-                          <div>
-                            <span className="customer-order-number">
-                              PEDIDO #{String(order.id).slice(-6)}
-                            </span>
-                            <span className={`cashier-status status-${order.status}`}>
-                              {cashierStatusLabel[order.status]}
-                            </span>
+                    {customerOrders.map((order) => {
+                      const currentTrackingIndex = customerTrackingSteps.findIndex(
+                        ({ status }) => status === order.status,
+                      );
+                      return (
+                        <article className="customer-order-card" key={order.id}>
+                          <div className="customer-order-heading">
+                            <div>
+                              <span className="customer-order-number">
+                                PEDIDO #{String(order.id).slice(-6)}
+                              </span>
+                              <span className={`cashier-status status-${order.status}`}>
+                                {cashierStatusLabel[order.status]}
+                              </span>
+                            </div>
+                            <strong>{money(order.total)}</strong>
                           </div>
-                          <strong>{money(order.total)}</strong>
-                        </div>
-                        <p>{order.summary}</p>
-                        <small>
-                          {order.address} · Pago: {order.payment || "No especificado"}
-                        </small>
-                      </article>
-                    ))}
+                          <p>{order.summary}</p>
+                          <p className="customer-order-tracking-title">Seguimiento del pedido</p>
+                          <ol className="customer-order-tracking" aria-label="Estados del pedido">
+                            {customerTrackingSteps.map((trackingStep, index) => {
+                              const isComplete = index <= currentTrackingIndex;
+                              const isCurrent = index === currentTrackingIndex;
+                              return (
+                                <li
+                                  className={`customer-order-tracking-step ${isComplete ? "complete" : ""} ${isCurrent ? "current" : ""}`}
+                                  aria-current={isCurrent ? "step" : undefined}
+                                  key={trackingStep.status}
+                                >
+                                  <span className="customer-order-tracking-marker" aria-hidden="true">
+                                    {isComplete ? <Icon name="check" size={11} /> : index + 1}
+                                  </span>
+                                  <span>{trackingStep.title}</span>
+                                </li>
+                              );
+                            })}
+                          </ol>
+                          <small>
+                            {order.address} · Pago: {order.payment || "No especificado"}
+                          </small>
+                        </article>
+                      );
+                    })}
                   </div>
                 ) : (
                   <div className="customer-orders-empty">
@@ -1749,80 +2221,6 @@ export default function App() {
                         <>
                           {delivery ? (
                             <>
-                              <a
-                                className="map-link"
-                                href={
-                                  details.address
-                                    ? `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(details.address)}`
-                                    : "https://www.google.com/maps"
-                                }
-                                target="_blank"
-                                rel="noreferrer"
-                              >
-                                <Icon name="pin" size={17} /> Abrir Google Maps para ubicar tu
-                                dirección <Icon name="arrow" size={15} />
-                              </a>
-                              <div className="delivery-map-card">
-                                <div className="delivery-map-heading">
-                                  <span>
-                                    <b>Ubica tu punto de entrega</b>
-                                    <small>Toca el mapa para señalar una referencia.</small>
-                                  </span>
-                                  <Icon name="pin" size={19} />
-                                </div>
-                                <button
-                                  type="button"
-                                  className="map-preview"
-                                  aria-label="Señalar un punto de referencia en el mapa de demostración"
-                                  onClick={(event) => {
-                                    const bounds = event.currentTarget.getBoundingClientRect();
-                                    const x =
-                                      event.detail === 0
-                                        ? 50
-                                        : ((event.clientX - bounds.left) / bounds.width) * 100;
-                                    const y =
-                                      event.detail === 0
-                                        ? 48
-                                        : ((event.clientY - bounds.top) / bounds.height) * 100;
-                                    setMapPin({
-                                      x: Math.max(8, Math.min(92, x)),
-                                      y: Math.max(12, Math.min(88, y)),
-                                    });
-                                    setMapPinSelected(true);
-                                  }}
-                                >
-                                  <svg
-                                    className="map-streets"
-                                    viewBox="0 0 640 240"
-                                    preserveAspectRatio="xMidYMid slice"
-                                    aria-hidden="true"
-                                  >
-                                    <path d="M-20 45 150 98 275 64 420 110 670 47M-20 182 124 142 267 190 400 148 670 200M120-20 160 60 136 120 184 260M360-20 327 55 385 112 344 260M530-20 485 66 532 134 490 260" />
-                                    <path d="m-20 115 148-36 112 42 121-29 160 53 149-35M222-20l-32 84 54 74-31 122M438-20l-35 77 51 77-31 126" />
-                                  </svg>
-                                  <span
-                                    className="map-pin"
-                                    style={{ left: `${mapPin.x}%`, top: `${mapPin.y}%` }}
-                                    aria-hidden="true"
-                                  >
-                                    <Icon name="pin" size={25} />
-                                  </span>
-                                  <span className="map-preview-label">MAPA DE DEMOSTRACIÓN</span>
-                                </button>
-                                <div className="map-selection-status" role="status">
-                                  <Icon name={mapPinSelected ? "check" : "pin"} size={15} />
-                                  {mapPinSelected
-                                    ? "Punto de referencia señalado (demo)."
-                                    : "Toca el mapa para mover el pin a tu referencia."}
-                                </div>
-                                <p className="field-hint">
-                                  Vista ilustrativa: no guarda ubicación ni coordenadas reales. La
-                                  dirección escrita es la que se utilizará para el pedido.
-                                </p>
-                              </div>
-                              <p className="field-hint">
-                                La ubicación precisa y el GPS real requieren integración.
-                              </p>
                               <label>
                                 Dirección completa
                                 <input
@@ -1856,10 +2254,10 @@ export default function App() {
                               <div className="info-box live-tracking-note">
                                 <Icon name="bike" size={19} />
                                 <span>
-                                  <b>Seguimiento en vivo</b>
+                                  <b>Seguimiento del pedido</b>
                                   <br />
-                                  Se habilitará al conectar el GPS del repartidor y el sistema de
-                                  pedidos. Esta demo no comparte una ruta real.
+                                  Consulta los cambios de estado desde Mis pedidos. No incluye
+                                  ubicación GPS en vivo.
                                 </span>
                               </div>
                             </>
@@ -1971,6 +2369,109 @@ export default function App() {
                     </button>
                   </div>
                 )}
+              </>
+            )}
+            {user.role === "gerente" && (
+              <>
+                <span className="eyebrow">GESTIÓN DE ACCESOS</span>
+                <h2>Panel de gerente</h2>
+                <p className="modal-description">
+                  Invita cuentas nuevas de Caja o administrador, o asigna uno de esos roles a una
+                  cuenta existente usando su correo.
+                </p>
+                <section className="manager-account-section" aria-labelledby="manager-accounts-title">
+                  <div className="manager-account-heading">
+                    <div>
+                      <h3 id="manager-accounts-title">Crear o asignar acceso</h3>
+                      <p>
+                        Si el correo ya tiene cuenta, se actualiza su rol. Si no, recibirá una
+                        invitación por correo.
+                      </p>
+                    </div>
+                  </div>
+                  <form className="manager-staff-form" onSubmit={inviteOrAssignStaff}>
+                    <label>
+                      Correo electrónico
+                      <input
+                        type="email"
+                        required
+                        autoComplete="email"
+                        placeholder="persona@correo.com"
+                        value={staffEmail}
+                        onChange={(event) => setStaffEmail(event.currentTarget.value)}
+                      />
+                    </label>
+                    <label>
+                      Rol
+                      <select
+                        value={staffRole}
+                        onChange={(event) => {
+                          if (event.currentTarget.value === "admin") setStaffRole("admin");
+                          else setStaffRole("cashier");
+                        }}
+                      >
+                        <option value="cashier">Caja</option>
+                        <option value="admin">Administrador</option>
+                      </select>
+                    </label>
+                    <button className="primary" type="submit" disabled={staffSubmitting}>
+                      {staffSubmitting ? "Procesando..." : "Invitar o asignar"}
+                      {!staffSubmitting && <Icon name="arrow" size={16} />}
+                    </button>
+                  </form>
+                  {staffError && (
+                    <p className="form-error" role="alert">
+                      {staffError}
+                    </p>
+                  )}
+                  {staffSuccess && (
+                    <p className="auth-success-message manager-staff-success" role="status">
+                      {staffSuccess}
+                    </p>
+                  )}
+                  <div className="manager-account-heading manager-account-list-heading">
+                    <div>
+                      <h3>Cuentas de personal</h3>
+                      <p>Solo se muestran las cuentas de Caja y Administrador.</p>
+                    </div>
+                    <button
+                      className="secondary"
+                      type="button"
+                      onClick={() => void refreshManagerAccounts()}
+                      disabled={staffLoading}
+                    >
+                      {staffLoading ? "Actualizando..." : "Actualizar lista"}
+                    </button>
+                  </div>
+                  {staffLoading && staffAccounts.length === 0 ? (
+                    <p className="manager-account-empty">Cargando cuentas...</p>
+                  ) : staffAccounts.length === 0 ? (
+                    <p className="manager-account-empty">
+                      Aún no hay cuentas de Caja o Administrador asignadas.
+                    </p>
+                  ) : (
+                    <div className="manager-account-list">
+                      {staffAccounts.map((account) => (
+                        <article className="manager-account-row" key={account.id}>
+                          <div className="manager-account-identity">
+                            <strong>
+                              {[account.first_name, account.last_name].filter(Boolean).join(" ") ||
+                                "Sin nombre"}
+                            </strong>
+                            <span>{account.email || "Cuenta de Google"}</span>
+                            <small>
+                              Registrada{" "}
+                              {new Date(account.created_at).toLocaleDateString("es-PE")}
+                            </small>
+                          </div>
+                          <span className="manager-role-badge">
+                            {account.role === "cashier" ? "Caja" : "Administrador"}
+                          </span>
+                        </article>
+                      ))}
+                    </div>
+                  )}
+                </section>
               </>
             )}
             {user.role === "admin" && (
