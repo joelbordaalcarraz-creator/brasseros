@@ -1,6 +1,6 @@
 import { createClient } from "npm:@supabase/supabase-js@2";
 
-type StaffRole = "admin" | "cashier";
+type StaffRole = "admin" | "cashier" | "delivery";
 
 const allowedOrigins = new Set(
   (Deno.env.get("ALLOWED_ORIGINS") ?? "")
@@ -98,8 +98,12 @@ Deno.serve(async (request) => {
   if (email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
     return response({ error: "Ingresa un correo electrónico válido." }, 400, origin);
   }
-  if (role !== "admin" && role !== "cashier") {
-    return response({ error: "Solo se pueden asignar los roles Administrador o Caja." }, 400, origin);
+  if (role !== "admin" && role !== "cashier" && role !== "delivery") {
+    return response(
+      { error: "Solo se pueden asignar los roles Administrador, Caja o Repartidor." },
+      400,
+      origin,
+    );
   }
   const staffRole: StaffRole = role;
 
@@ -117,7 +121,7 @@ Deno.serve(async (request) => {
   }
 
   if (existingProfile) {
-    if (!["customer", "cashier", "admin"].includes(existingProfile.role)) {
+    if (!["customer", "cashier", "admin", "delivery"].includes(existingProfile.role)) {
       return response({ error: "Esta cuenta no se puede modificar desde el panel gerente." }, 409, origin);
     }
 

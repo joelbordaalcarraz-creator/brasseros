@@ -1,7 +1,9 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { FormEvent, ReactNode } from "react";
 import type { User as SupabaseAuthUser } from "@supabase/supabase-js";
 import { isSupabaseConfigured, supabase } from "./lib/supabase";
+import GoogleMapLocation from "./components/GoogleMapLocation";
+import type { Coordinates } from "./components/GoogleMapLocation";
 
 type IconName =
   | "bag"
@@ -141,6 +143,9 @@ type Product = {
   image: string;
   tag?: string;
   oldPrice?: number;
+  stockQuantity?: number | null;
+  isActive?: boolean;
+  sortOrder?: number;
 };
 const chicken = "/images/pollo-brasa.png";
 const initialProducts: Product[] = [
@@ -263,7 +268,7 @@ function CategoryIcon({ type }: { type: string }) {
 const money = (n: number) => `S/ ${n.toFixed(2)}`;
 type Cart = Record<number, number>;
 type User = {
-  role: "admin" | "caja" | "gerente" | "usuario";
+  role: "admin" | "caja" | "gerente" | "usuario" | "delivery";
   name: string;
   authUserId?: string;
 };
@@ -272,7 +277,7 @@ type StaffAccount = {
   email: string;
   first_name: string;
   last_name: string;
-  role: "cashier" | "admin";
+  role: "cashier" | "admin" | "delivery";
   created_at: string;
 };
 type CustomerDetails = {
@@ -283,7 +288,13 @@ type CustomerDetails = {
   reference: string;
 };
 type PaymentMethod = "Yape" | "Plin" | "Visa" | "Efectivo";
-type CashierOrderStatus = "new" | "accepted" | "riderRequested" | "onTheWay" | "delivered";
+type CashierOrderStatus =
+  | "new"
+  | "accepted"
+  | "riderRequested"
+  | "readyForPickup"
+  | "onTheWay"
+  | "delivered";
 type CashierOrder = {
   id: number;
   customer: string;
@@ -293,8 +304,43 @@ type CashierOrder = {
   total: number;
   payment?: PaymentMethod;
   status: CashierOrderStatus;
+  customerId?: string;
+  fulfillment?: "delivery" | "pickup";
+  notes?: string;
+  createdAt?: string;
+  cashClosureId?: number | null;
+  courierId?: string | null;
+  deliveryLocation?: Coordinates | null;
 };
 type CashClose = { id: number; total: number; orderCount: number; closedAt: string };
+type CourierAccount = { id: string; email: string; first_name: string; last_name: string };
+type RecordedLocation = Coordinates & { recordedAt: string };
+type DatabaseOrderItem = { product_name: string; quantity: number; unit_price: number };
+type DatabaseDeliveryLocation = {
+  order_id: number;
+  latitude: number;
+  longitude: number;
+  recorded_at: string;
+};
+type DatabaseOrder = {
+  id: number;
+  customer_id: string;
+  assigned_courier_id: string | null;
+  customer_name: string;
+  customer_phone: string;
+  fulfillment: "delivery" | "pickup";
+  delivery_address: string;
+  delivery_reference: string;
+  delivery_latitude: number | null;
+  delivery_longitude: number | null;
+  notes: string;
+  payment: "yape" | "plin" | "visa" | "cash" | null;
+  status: CashierOrderStatus;
+  total: number;
+  cash_closure_id: number | null;
+  created_at: string;
+  order_items: DatabaseOrderItem[];
+};
 type StoredCashierData = {
   orders: CashierOrder[];
   closedOrderIds: number[];
@@ -315,6 +361,7 @@ const cashierStatusLabel: Record<CashierOrderStatus, string> = {
   new: "Nuevo pedido",
   accepted: "Pedido aceptado",
   riderRequested: "Motorizado solicitado",
+  readyForPickup: "Listo para recoger",
   onTheWay: "Pedido en camino",
   delivered: "Pedido entregado",
 };
@@ -325,13 +372,28 @@ const customerTrackingSteps: { status: CashierOrderStatus; title: string }[] = [
   { status: "onTheWay", title: "Pedido en camino" },
   { status: "delivered", title: "Pedido entregado" },
 ];
+const customerPickupTrackingSteps: { status: CashierOrderStatus; title: string }[] = [
+  { status: "new", title: "Pedido recibido" },
+  { status: "accepted", title: "Pedido aceptado" },
+  { status: "readyForPickup", title: "Listo para recoger" },
+  { status: "delivered", title: "Pedido recogido" },
+];
 const cashierWorkflow: { status: CashierOrderStatus; title: string }[] = [
   { status: "new", title: "Pedidos ingresados" },
   { status: "accepted", title: "Pedidos aceptados" },
   { status: "riderRequested", title: "Motorizado solicitado" },
+  { status: "readyForPickup", title: "Listos para recoger" },
   { status: "onTheWay", title: "Pedidos en camino" },
   { status: "delivered", title: "Pedidos entregados" },
 ];
+
+function orderStatusLabel(order: CashierOrder): string {
+  if (order.fulfillment === "pickup") {
+    if (order.status === "readyForPickup") return "Listo para recoger";
+    if (order.status === "delivered") return "Pedido recogido";
+  }
+  return cashierStatusLabel[order.status];
+}
 
 function isCashierOrder(value: unknown): value is CashierOrder {
   return (
@@ -353,6 +415,7 @@ function isCashierOrder(value: unknown): value is CashierOrder {
     (value.status === "new" ||
       value.status === "accepted" ||
       value.status === "riderRequested" ||
+    value.status === "readyForPickup" ||
       value.status === "onTheWay" ||
       value.status === "delivered") &&
     (!("payment" in value) ||
@@ -376,9 +439,24 @@ function isStaffAccount(value: unknown): value is StaffAccount {
     "last_name" in value &&
     typeof value.last_name === "string" &&
     "role" in value &&
-    (value.role === "cashier" || value.role === "admin") &&
+    (value.role === "cashier" || value.role === "admin" || value.role === "delivery") &&
     "created_at" in value &&
     typeof value.created_at === "string"
+  );
+}
+
+function isCourierAccount(value: unknown): value is CourierAccount {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    "id" in value &&
+    typeof value.id === "string" &&
+    "email" in value &&
+    typeof value.email === "string" &&
+    "first_name" in value &&
+    typeof value.first_name === "string" &&
+    "last_name" in value &&
+    typeof value.last_name === "string"
   );
 }
 
@@ -394,6 +472,175 @@ function isCashClose(value: unknown): value is CashClose {
     typeof value.orderCount === "number" &&
     "closedAt" in value &&
     typeof value.closedAt === "string"
+  );
+}
+
+function finiteNumber(value: unknown): number | null {
+  if (
+    (typeof value !== "number" && typeof value !== "string") ||
+    (typeof value === "string" && value.trim() === "")
+  ) {
+    return null;
+  }
+  const parsed = typeof value === "number" ? value : Number(value);
+  return Number.isFinite(parsed) ? parsed : null;
+}
+
+function safeInteger(value: unknown): number | null {
+  const parsed = finiteNumber(value);
+  return parsed !== null && Number.isSafeInteger(parsed) ? parsed : null;
+}
+
+function isDatabaseProduct(value: unknown): value is Record<string, unknown> {
+  if (typeof value !== "object" || value === null) return false;
+  const product = value as Record<string, unknown>;
+  return (
+    safeInteger(product.id) !== null &&
+    typeof product.name === "string" &&
+    typeof product.description === "string" &&
+    finiteNumber(product.price) !== null &&
+    (product.old_price === null || finiteNumber(product.old_price) !== null) &&
+    typeof product.category === "string" &&
+    typeof product.image_url === "string" &&
+    (product.tag === null || typeof product.tag === "string") &&
+    (product.stock_quantity === null || safeInteger(product.stock_quantity) !== null) &&
+    typeof product.is_active === "boolean" &&
+    safeInteger(product.sort_order) !== null
+  );
+}
+
+function mapDatabaseProduct(product: Record<string, unknown>): Product {
+  const oldPrice = product.old_price === null ? null : finiteNumber(product.old_price);
+  return {
+    id: Number(product.id),
+    name: String(product.name),
+    description: String(product.description),
+    price: Number(product.price),
+    category: String(product.category),
+    image: String(product.image_url),
+    ...(typeof product.tag === "string" ? { tag: product.tag } : {}),
+    ...(oldPrice !== null ? { oldPrice } : {}),
+    stockQuantity:
+      product.stock_quantity === null ? null : Number(product.stock_quantity),
+    isActive: Boolean(product.is_active),
+    sortOrder: Number(product.sort_order),
+  };
+}
+
+function isDatabaseOrder(value: unknown): value is DatabaseOrder {
+  if (typeof value !== "object" || value === null) return false;
+  const order = value as Record<string, unknown>;
+  const status =
+    order.status === "new" ||
+    order.status === "accepted" ||
+    order.status === "riderRequested" ||
+    order.status === "readyForPickup" ||
+    order.status === "onTheWay" ||
+    order.status === "delivered";
+  const payment =
+    order.payment === null ||
+    order.payment === "yape" ||
+    order.payment === "plin" ||
+    order.payment === "visa" ||
+    order.payment === "cash";
+  const items = order.order_items;
+  return (
+    safeInteger(order.id) !== null &&
+    typeof order.customer_id === "string" &&
+    (order.assigned_courier_id === null || typeof order.assigned_courier_id === "string") &&
+    typeof order.customer_name === "string" &&
+    typeof order.customer_phone === "string" &&
+    (order.fulfillment === "delivery" || order.fulfillment === "pickup") &&
+    typeof order.delivery_address === "string" &&
+    typeof order.delivery_reference === "string" &&
+    (order.delivery_latitude === null) === (order.delivery_longitude === null) &&
+    (order.delivery_latitude === null || finiteNumber(order.delivery_latitude) !== null) &&
+    (order.delivery_longitude === null || finiteNumber(order.delivery_longitude) !== null) &&
+    typeof order.notes === "string" &&
+    payment &&
+    status &&
+    finiteNumber(order.total) !== null &&
+    (order.cash_closure_id === null || safeInteger(order.cash_closure_id) !== null) &&
+    typeof order.created_at === "string" &&
+    Array.isArray(items) &&
+    items.every(
+      (item) =>
+        typeof item === "object" &&
+        item !== null &&
+        typeof item.product_name === "string" &&
+        safeInteger(item.quantity) !== null &&
+        finiteNumber(item.unit_price) !== null,
+    )
+  );
+}
+
+function mapDatabaseOrder(order: DatabaseOrder): CashierOrder {
+  const payment: PaymentMethod | undefined =
+    order.payment === "yape"
+      ? "Yape"
+      : order.payment === "plin"
+        ? "Plin"
+        : order.payment === "visa"
+          ? "Visa"
+          : order.payment === "cash"
+            ? "Efectivo"
+            : undefined;
+  const summary = order.order_items
+    .map((item) => `${item.quantity} x ${item.product_name}`)
+    .join(", ");
+  return {
+    id: order.id,
+    customerId: order.customer_id,
+    courierId: order.assigned_courier_id,
+    customer: order.customer_name,
+    phone: order.customer_phone,
+    address:
+      order.fulfillment === "pickup"
+        ? "Recojo en el local"
+        : [order.delivery_address, order.delivery_reference].filter(Boolean).join(" · "),
+    summary: order.notes ? `${summary} · Nota: ${order.notes}` : summary,
+    total: order.total,
+    payment,
+    status: order.status,
+    fulfillment: order.fulfillment,
+    deliveryLocation:
+      order.delivery_latitude !== null && order.delivery_longitude !== null
+        ? {
+            latitude: order.delivery_latitude,
+            longitude: order.delivery_longitude,
+          }
+        : null,
+    notes: order.notes,
+    createdAt: order.created_at,
+    cashClosureId: order.cash_closure_id,
+  };
+}
+
+function isDatabaseCashClose(value: unknown): value is Record<string, unknown> {
+  if (typeof value !== "object" || value === null) return false;
+  const closure = value as Record<string, unknown>;
+  return (
+    safeInteger(closure.id) !== null &&
+    finiteNumber(closure.total) !== null &&
+    safeInteger(closure.order_count) !== null &&
+    typeof closure.closed_at === "string"
+  );
+}
+
+function isDatabaseDeliveryLocation(value: unknown): value is DatabaseDeliveryLocation {
+  if (typeof value !== "object" || value === null) return false;
+  const location = value as Record<string, unknown>;
+  const latitude = finiteNumber(location.latitude);
+  const longitude = finiteNumber(location.longitude);
+  return (
+    safeInteger(location.order_id) !== null &&
+    latitude !== null &&
+    latitude >= -90 &&
+    latitude <= 90 &&
+    longitude !== null &&
+    longitude >= -180 &&
+    longitude <= 180 &&
+    typeof location.recorded_at === "string"
   );
 }
 
@@ -474,6 +721,28 @@ function readImageAsDataUrl(file: File): Promise<string> {
   });
 }
 
+function getCurrentCoordinates(): Promise<Coordinates> {
+  if (!navigator.geolocation) {
+    return Promise.reject(new Error("Este navegador no permite obtener la ubicación GPS."));
+  }
+  return new Promise((resolve, reject) => {
+    navigator.geolocation.getCurrentPosition(
+      ({ coords }) => resolve({ latitude: coords.latitude, longitude: coords.longitude }),
+      (error) =>
+        reject(
+          new Error(
+            error.code === 1
+              ? "Permite el acceso a la ubicación para usar el GPS."
+              : error.code === 3
+                ? "El GPS tardó demasiado. Vuelve a intentarlo."
+                : "No se pudo obtener la ubicación. Verifica la señal GPS.",
+          ),
+        ),
+      { enableHighAccuracy: true, maximumAge: 0, timeout: 15000 },
+    );
+  });
+}
+
 function CheckoutProgress({ activeStep }: { activeStep: number }) {
   const steps = ["Tu carrito", "Tus datos", "Entrega", "Pago"];
   return (
@@ -497,11 +766,12 @@ function CheckoutProgress({ activeStep }: { activeStep: number }) {
   );
 }
 
-type AuthPage = "login" | "signup" | "terms" | "privacy";
+type AuthPage = "login" | "signup" | "recover" | "terms" | "privacy";
 
 const authPageRoutes: Record<AuthPage, string> = {
   login: "#/",
   signup: "#/registro",
+  recover: "#/recuperar-contrasena",
   terms: "#/terminos-y-condiciones",
   privacy: "#/politica-de-privacidad",
 };
@@ -510,6 +780,8 @@ function getAuthPageFromHash(): AuthPage {
   switch (window.location.hash) {
     case "#/registro":
       return "signup";
+    case "#/recuperar-contrasena":
+      return "recover";
     case "#/terminos-y-condiciones":
       return "terms";
     case "#/politica-de-privacidad":
@@ -529,7 +801,7 @@ function LegalPage({ page }: { page: "terms" | "privacy" }) {
             <span className="login-panel-icon">
               <Icon name="flame" size={27} />
             </span>
-            <span className="eyebrow">BRASA & FUEGO</span>
+            <span className="eyebrow">BRASSEROS</span>
           </a>
           <span className="eyebrow">INFORMACIÓN PARA CLIENTES</span>
           <h2>{isTerms ? "Términos y condiciones" : "Política de privacidad"}</h2>
@@ -538,7 +810,7 @@ function LegalPage({ page }: { page: "terms" | "privacy" }) {
           {isTerms ? (
             <div className="legal-copy">
               <p>
-                Estos términos describen el uso de la aplicación Brasa & Fuego para consultar el
+                Estos términos describen el uso de la aplicación Brasseros para consultar el
                 menú, crear una cuenta y preparar pedidos.
               </p>
               <h3>Cuenta y acceso</h3>
@@ -550,9 +822,10 @@ function LegalPage({ page }: { page: "terms" | "privacy" }) {
               <h3>Menú, precios y pedidos</h3>
               <p>
                 Los productos y precios que aparecen pueden cambiar. Un pedido solo se considera
-                confirmado cuando el negocio lo acepta por sus canales habilitados. La selección de
-                productos en esta versión es una demostración: no se envía un pedido real ni se
-                procesa un cobro.
+                confirmado cuando el negocio lo acepta.{" "}
+                {isSupabaseConfigured
+                  ? "Los pedidos se registran en la base de datos para que el personal los gestione. Esta aplicación no procesa cobros en línea."
+                  : "La selección de productos es una demostración local: no se envía un pedido real ni se procesa un cobro."}
               </p>
               <h3>Uso adecuado</h3>
               <p>
@@ -569,7 +842,7 @@ function LegalPage({ page }: { page: "terms" | "privacy" }) {
           ) : (
             <div className="legal-copy">
               <p>
-                Esta política explica qué información utiliza Brasa & Fuego al iniciar sesión y
+                Esta política explica qué información utiliza Brasseros al iniciar sesión y
                 navegar por esta versión de la aplicación.
               </p>
               <h3>Información de cuenta</h3>
@@ -581,23 +854,30 @@ function LegalPage({ page }: { page: "terms" | "privacy" }) {
               </p>
               <h3>Datos guardados en este dispositivo</h3>
               <p>
-                Los datos del perfil que ingresas, como teléfono, dirección y referencia, pueden
-                guardarse en el almacenamiento local del navegador. Los pedidos y cierres de caja
-                de esta demostración también se guardan localmente y no se comparten entre
-                dispositivos.
+                {isSupabaseConfigured
+                  ? "Los datos del perfil y los pedidos se guardan en la base de datos del negocio y se asocian a tu cuenta. El personal autorizado puede consultar la información necesaria para preparar y entregar el pedido."
+                  : "Los datos del perfil que ingresas, como teléfono, dirección y referencia, y los pedidos de demostración se guardan localmente en este navegador y no se comparten entre dispositivos."}
+              </p>
+              <h3>Ubicación GPS</h3>
+              <p>
+                Si eliges compartir tu ubicación, el punto GPS se adjunta al pedido para facilitar
+                la entrega. El repartidor solo comparte su ubicación cuando inicia el seguimiento
+                desde su panel; el cliente y el personal autorizado pueden verla en el pedido
+                asignado. Google Maps recibe las coordenadas para mostrar el mapa. La última
+                ubicación del repartidor se elimina cuando el pedido se entrega o se reasigna.
               </p>
               <h3>Uso, proveedores y seguridad</h3>
               <p>
                 La información se utiliza para permitir el acceso y mostrar las funciones de la
-                aplicación. Supabase presta el servicio de autenticación; Google interviene cuando
-                eliges iniciar sesión con Google. No ingreses números completos de tarjeta: esta
-                versión no procesa pagos.
+                aplicación. Supabase presta el servicio de autenticación y almacenamiento; Google
+                interviene cuando eliges iniciar sesión con Google o mostrar una ubicación en
+                Maps. No ingreses números completos de tarjeta: esta versión no procesa pagos.
               </p>
               <h3>Control de tus datos</h3>
               <p>
                 Puedes borrar los datos locales limpiando el almacenamiento del navegador. Para
                 solicitar cambios o eliminación de tu cuenta de autenticación, contacta al
-                responsable del proyecto Brasa & Fuego.
+                responsable del proyecto Brasseros.
               </p>
             </div>
           )}
@@ -617,13 +897,17 @@ function LegalPage({ page }: { page: "terms" | "privacy" }) {
           </nav>
         </section>
       </div>
-      <p className="login-page-footer">BRASA & FUEGO · HECHO A FUEGO LENTO</p>
+      <p className="login-page-footer">BRASSEROS · HECHO A FUEGO LENTO</p>
     </main>
   );
 }
 
 export default function App() {
-  const [products, setProducts] = useState(initialProducts);
+  const [products, setProducts] = useState<Product[]>(
+    isSupabaseConfigured ? [] : initialProducts,
+  );
+  const [catalogLoading, setCatalogLoading] = useState(isSupabaseConfigured);
+  const [catalogError, setCatalogError] = useState("");
   const [category, setCategory] = useState("Todos");
   const [categoryMenuOpen, setCategoryMenuOpen] = useState(false);
   const [search, setSearch] = useState("");
@@ -634,6 +918,7 @@ export default function App() {
   const [googleLoginLoading, setGoogleLoginLoading] = useState(false);
   const [authPage, setAuthPage] = useState<AuthPage>(() => getAuthPageFromHash());
   const [authSubmitting, setAuthSubmitting] = useState(false);
+  const [passwordRecoveryActive, setPasswordRecoveryActive] = useState(false);
   const [authMessage, setAuthMessage] = useState("");
   const [staffAccounts, setStaffAccounts] = useState<StaffAccount[]>([]);
   const [staffEmail, setStaffEmail] = useState("");
@@ -642,16 +927,40 @@ export default function App() {
   const [staffSubmitting, setStaffSubmitting] = useState(false);
   const [staffSuccess, setStaffSuccess] = useState("");
   const [staffError, setStaffError] = useState("");
-  const [loadedCashierData] = useState(loadCashierData);
-  const [loadedCustomerProfile] = useState(loadCustomerProfile);
+  const [loadedCashierData] = useState(() =>
+    isSupabaseConfigured
+      ? { orders: [], closedOrderIds: [], closures: [], error: "" }
+      : loadCashierData(),
+  );
+  const [loadedCustomerProfile] = useState(() =>
+    isSupabaseConfigured
+      ? { details: emptyCustomerDetails, error: "" }
+      : loadCustomerProfile(),
+  );
   const [cashierOrders, setCashierOrders] = useState(loadedCashierData.orders);
   const [closedOrderIds, setClosedOrderIds] = useState<Set<number>>(
     () => new Set(loadedCashierData.closedOrderIds),
   );
   const [cashClosures, setCashClosures] = useState(loadedCashierData.closures);
   const [cashierStorageError, setCashierStorageError] = useState(loadedCashierData.error);
+  const [orderDataLoading, setOrderDataLoading] = useState(false);
+  const [orderDataError, setOrderDataError] = useState("");
+  const [orderRefreshVersion, setOrderRefreshVersion] = useState(0);
+  const [courierAccounts, setCourierAccounts] = useState<CourierAccount[]>([]);
+  const [couriersLoading, setCouriersLoading] = useState(false);
+  const [selectedCourierByOrder, setSelectedCourierByOrder] = useState<Record<number, string>>({});
+  const [customerCoordinates, setCustomerCoordinates] = useState<Coordinates | null>(null);
+  const [customerLocationLoading, setCustomerLocationLoading] = useState(false);
+  const [customerLocationError, setCustomerLocationError] = useState("");
+  const [deliveryLocations, setDeliveryLocations] = useState<Record<number, RecordedLocation>>({});
+  const [deliveryLocationError, setDeliveryLocationError] = useState("");
+  const [activeTrackingOrderId, setActiveTrackingOrderId] = useState<number | null>(null);
+  const [courierCoordinates, setCourierCoordinates] = useState<Coordinates | null>(null);
+  const [courierLocationError, setCourierLocationError] = useState("");
+  const lastLocationWriteRef = useRef(0);
   const [profileStorageError, setProfileStorageError] = useState(loadedCustomerProfile.error);
   const [cashCloseModalOpen, setCashCloseModalOpen] = useState(false);
+  const [adminOrdersOpen, setAdminOrdersOpen] = useState(false);
   const [loginError, setLoginError] = useState("");
   const [step, setStep] = useState(1);
   const [payment, setPayment] = useState<PaymentMethod>("Yape");
@@ -661,15 +970,38 @@ export default function App() {
   const [imageError, setImageError] = useState("");
   const [toast, setToast] = useState("");
   const [orderNote, setOrderNote] = useState("");
+  const [checkoutSubmitting, setCheckoutSubmitting] = useState(false);
+  const [checkoutError, setCheckoutError] = useState("");
+  const [lastOrderId, setLastOrderId] = useState<number | null>(null);
+  const [lastOrderTotal, setLastOrderTotal] = useState<number | null>(null);
+  const [cashCloseSubmitting, setCashCloseSubmitting] = useState(false);
   const [delivery, setDelivery] = useState(true);
   const items = products.filter((p) => cart[p.id] > 0);
   const quantity = Object.values(cart).reduce((a, b) => a + b, 0);
   const subtotal = items.reduce((s, p) => s + p.price * cart[p.id], 0);
   const shipping = delivery && quantity ? 5 : 0;
   const customerPhone = details.phone.replace(/\D/g, "");
-  const customerOrders = customerPhone
-    ? cashierOrders.filter((order) => order.phone.replace(/\D/g, "") === customerPhone)
-    : [];
+  const customerOrders = user?.authUserId
+    ? cashierOrders.filter((order) => order.customerId === user.authUserId)
+    : customerPhone
+      ? cashierOrders.filter((order) => order.phone.replace(/\D/g, "") === customerPhone)
+      : [];
+  const trackedOrderIds =
+    user?.role === "usuario"
+      ? cashierOrders
+          .filter((order) => order.fulfillment === "delivery" && order.courierId)
+          .map((order) => order.id)
+          .join(",")
+      : "";
+  const deliveryOrders =
+    user?.role === "delivery"
+      ? cashierOrders.filter(
+          (order) =>
+            order.fulfillment === "delivery" &&
+            order.courierId === user.authUserId &&
+            (order.status === "riderRequested" || order.status === "onTheWay"),
+        )
+      : [];
   const deliveredOrders = cashierOrders.filter(
     (order) => order.status === "delivered" && !closedOrderIds.has(order.id),
   );
@@ -737,7 +1069,7 @@ export default function App() {
       if (!profileClient) return;
       const { data: profile, error } = await profileClient
         .from("profiles")
-        .select("role, first_name, last_name")
+        .select("role, first_name, last_name, phone, address, reference")
         .eq("id", authUser.id)
         .maybeSingle();
 
@@ -760,6 +1092,8 @@ export default function App() {
             ? "caja"
             : profile.role === "manager"
               ? "gerente"
+                : profile.role === "delivery"
+                  ? "delivery"
               : profile.role === "customer"
                 ? "usuario"
                 : null;
@@ -770,6 +1104,13 @@ export default function App() {
       }
 
       const profileName = [profile.first_name, profile.last_name].filter(Boolean).join(" ").trim();
+      setDetails({
+        name: profile.first_name || "",
+        surname: profile.last_name || "",
+        phone: profile.phone || "",
+        address: profile.address || "",
+        reference: profile.reference || "",
+      });
       const metadataName =
         authUser.user_metadata.full_name || authUser.user_metadata.name || authUser.email;
       setUser({
@@ -784,10 +1125,19 @@ export default function App() {
 
     const {
       data: { subscription },
-    } = client.auth.onAuthStateChange((_event, session) => {
+    } = client.auth.onAuthStateChange((event, session) => {
+      if (event === "PASSWORD_RECOVERY") {
+        setPasswordRecoveryActive(true);
+        setLoginError("");
+      }
+
       if (!session) {
         requestedUserId = null;
         setUser(null);
+        setAdminOrdersOpen(false);
+        setCustomerCoordinates(null);
+        setActiveTrackingOrderId(null);
+        setCourierCoordinates(null);
         setAuthLoading(false);
         return;
       }
@@ -804,6 +1154,346 @@ export default function App() {
       subscription.unsubscribe();
     };
   }, []);
+
+  useEffect(() => {
+    if (!supabase) {
+      setCatalogLoading(false);
+      return;
+    }
+
+    const client = supabase;
+    let active = true;
+    async function loadProducts() {
+      setCatalogLoading(true);
+      setCatalogError("");
+      try {
+        const { data, error } = await client
+          .from("products")
+          .select(
+            "id, name, description, price, old_price, category, image_url, tag, stock_quantity, is_active, sort_order",
+          )
+          .order("sort_order", { ascending: true })
+          .order("id", { ascending: true });
+        if (!active) return;
+        if (error) {
+          setCatalogError(`No se pudo cargar la carta: ${error.message}`);
+        } else if (!Array.isArray(data) || !data.every(isDatabaseProduct)) {
+          setCatalogError("Supabase devolvió productos con un formato no válido.");
+        } else {
+          setProducts(data.map(mapDatabaseProduct));
+        }
+      } catch (error) {
+        if (active) {
+          const message = error instanceof Error ? error.message : String(error);
+          setCatalogError(`No se pudo cargar la carta: ${message}`);
+        }
+      } finally {
+        if (active) setCatalogLoading(false);
+      }
+    }
+
+    void loadProducts();
+    const channel = client
+      .channel("catalog-products")
+      .on(
+        "postgres_changes",
+        { event: "*", schema: "public", table: "products" },
+        () => void loadProducts(),
+      )
+      .subscribe();
+    return () => {
+      active = false;
+      void client.removeChannel(channel);
+    };
+  }, [user?.role]);
+
+  useEffect(() => {
+    if (!supabase || !user?.authUserId) {
+      if (supabase) {
+        setCashierOrders([]);
+        setClosedOrderIds(new Set());
+        setCashClosures([]);
+        setOrderDataError("");
+      }
+      setOrderDataLoading(false);
+      return;
+    }
+    if (
+      user.role !== "usuario" &&
+      user.role !== "caja" &&
+      user.role !== "admin" &&
+      user.role !== "delivery"
+    ) {
+      setCashierOrders([]);
+      setClosedOrderIds(new Set());
+      setCashClosures([]);
+      setOrderDataLoading(false);
+      setOrderDataError("");
+      return;
+    }
+
+    const client = supabase;
+    const activeUser = user;
+    let active = true;
+    async function loadOrders() {
+      setOrderDataLoading(true);
+      setOrderDataError("");
+      try {
+        const ordersQuery = client
+          .from("orders")
+          .select(
+            "id, customer_id, assigned_courier_id, customer_name, customer_phone, fulfillment, delivery_address, delivery_reference, delivery_latitude, delivery_longitude, notes, payment, status, total, cash_closure_id, created_at, order_items(product_name, quantity, unit_price)",
+          )
+          .order("created_at", { ascending: false });
+        const { data, error } =
+          activeUser.role === "usuario"
+            ? await ordersQuery.eq("customer_id", activeUser.authUserId)
+            : activeUser.role === "delivery"
+              ? await ordersQuery.eq("assigned_courier_id", activeUser.authUserId)
+              : await ordersQuery;
+        if (!active) return;
+        if (error) {
+          setOrderDataError(`No se pudieron cargar los pedidos: ${error.message}`);
+          return;
+        }
+        if (!Array.isArray(data) || !data.every(isDatabaseOrder)) {
+          setOrderDataError("Supabase devolvió pedidos con un formato no válido.");
+          return;
+        }
+
+        const orders = data.map(mapDatabaseOrder);
+        setCashierOrders(orders);
+        setClosedOrderIds(
+          new Set(
+            orders
+              .filter((order) => order.cashClosureId !== null && order.cashClosureId !== undefined)
+              .map((order) => order.id),
+          ),
+        );
+
+        if (activeUser.role === "caja" || activeUser.role === "admin") {
+          const { data: closureData, error: closureError } = await client
+            .from("cash_closures")
+            .select("id, total, order_count, closed_at")
+            .order("closed_at", { ascending: false });
+          if (!active) return;
+          if (closureError) {
+            setOrderDataError(`No se pudieron cargar los cierres de caja: ${closureError.message}`);
+          } else if (!Array.isArray(closureData) || !closureData.every(isDatabaseCashClose)) {
+            setOrderDataError("Supabase devolvió cierres de caja con un formato no válido.");
+          } else {
+            setCashClosures(
+              closureData.map((closure) => ({
+                id: Number(closure.id),
+                total: Number(closure.total),
+                orderCount: Number(closure.order_count),
+                closedAt: new Date(String(closure.closed_at)).toLocaleString("es-PE"),
+              })),
+            );
+          }
+        } else {
+          setCashClosures([]);
+        }
+      } catch (error) {
+        if (active) {
+          const message = error instanceof Error ? error.message : String(error);
+          setOrderDataError(`No se pudieron cargar los pedidos: ${message}`);
+        }
+      } finally {
+        if (active) setOrderDataLoading(false);
+      }
+    }
+
+    void loadOrders();
+    const channel = client
+      .channel(`orders:${activeUser.authUserId}`)
+      .on(
+        "postgres_changes",
+        { event: "*", schema: "public", table: "orders" },
+        () => void loadOrders(),
+      )
+      .subscribe();
+
+    return () => {
+      active = false;
+      void client.removeChannel(channel);
+    };
+  }, [user?.authUserId, user?.role, orderRefreshVersion]);
+
+  useEffect(() => {
+    if (!supabase || (user?.role !== "caja" && user?.role !== "admin")) {
+      setCourierAccounts([]);
+      setCouriersLoading(false);
+      return;
+    }
+
+    const client = supabase;
+    let active = true;
+    async function loadCouriers() {
+      setCouriersLoading(true);
+      try {
+        const { data, error } = await client.rpc("staff_list_delivery_couriers");
+        if (!active) return;
+        if (error) {
+          setOrderDataError(`No se pudieron cargar los repartidores: ${error.message}`);
+        } else if (!Array.isArray(data) || !data.every(isCourierAccount)) {
+          setOrderDataError("Supabase devolvió repartidores con un formato no válido.");
+        } else {
+          setCourierAccounts(data);
+        }
+      } catch (error) {
+        if (active) {
+          const message = error instanceof Error ? error.message : String(error);
+          setOrderDataError(`No se pudieron cargar los repartidores: ${message}`);
+        }
+      } finally {
+        if (active) setCouriersLoading(false);
+      }
+    }
+
+    void loadCouriers();
+    return () => {
+      active = false;
+    };
+  }, [user?.role]);
+
+  useEffect(() => {
+    if (!supabase || user?.role !== "usuario" || !trackedOrderIds) {
+      setDeliveryLocations({});
+      setDeliveryLocationError("");
+      return;
+    }
+
+    const client = supabase;
+    const orderIds = trackedOrderIds.split(",").map(Number);
+    let active = true;
+    async function loadDeliveryLocations() {
+      try {
+        const { data, error } = await client
+          .from("delivery_locations")
+          .select("order_id, latitude, longitude, recorded_at")
+          .in("order_id", orderIds)
+          .order("recorded_at", { ascending: false });
+        if (!active) return;
+        if (error) {
+          setDeliveryLocationError(`No se pudo cargar la ubicación del repartidor: ${error.message}`);
+        } else if (!Array.isArray(data) || !data.every(isDatabaseDeliveryLocation)) {
+          setDeliveryLocationError("Supabase devolvió ubicaciones con un formato no válido.");
+        } else {
+          const latestLocations: Record<number, RecordedLocation> = {};
+          for (const location of data) {
+            if (latestLocations[location.order_id]) continue;
+            latestLocations[location.order_id] = {
+              latitude: location.latitude,
+              longitude: location.longitude,
+              recordedAt: location.recorded_at,
+            };
+          }
+          setDeliveryLocations(latestLocations);
+          setDeliveryLocationError("");
+        }
+      } catch (error) {
+        if (active) {
+          const message = error instanceof Error ? error.message : String(error);
+          setDeliveryLocationError(`No se pudo cargar la ubicación del repartidor: ${message}`);
+        }
+      }
+    }
+
+    void loadDeliveryLocations();
+    const channel = client
+      .channel(`delivery-locations:${user.authUserId}`)
+      .on(
+        "postgres_changes",
+        { event: "*", schema: "public", table: "delivery_locations" },
+        () => void loadDeliveryLocations(),
+      )
+      .subscribe();
+
+    return () => {
+      active = false;
+      void client.removeChannel(channel);
+    };
+  }, [trackedOrderIds, user?.authUserId, user?.role]);
+
+  useEffect(() => {
+    if (
+      !supabase ||
+      user?.role !== "delivery" ||
+      !user.authUserId ||
+      activeTrackingOrderId === null
+    ) {
+      return;
+    }
+    const trackingOrder = cashierOrders.find((order) => order.id === activeTrackingOrderId);
+    if (
+      !trackingOrder ||
+      trackingOrder.status === "delivered" ||
+      trackingOrder.status === "readyForPickup"
+    ) {
+      setActiveTrackingOrderId(null);
+      return;
+    }
+    if (!navigator.geolocation) {
+      setCourierLocationError("Este navegador no permite compartir la ubicación GPS.");
+      return;
+    }
+
+    const client = supabase;
+    let active = true;
+    setCourierLocationError("");
+
+    try {
+      const watchId = navigator.geolocation.watchPosition(
+        (position) => {
+          if (!active) return;
+          const coordinates = {
+            latitude: position.coords.latitude,
+            longitude: position.coords.longitude,
+          };
+          setCourierCoordinates(coordinates);
+
+          const now = Date.now();
+          if (now - lastLocationWriteRef.current < 10000) return;
+          lastLocationWriteRef.current = now;
+          void client
+            .rpc("courier_record_delivery_location", {
+              p_order_id: activeTrackingOrderId,
+              p_latitude: coordinates.latitude,
+              p_longitude: coordinates.longitude,
+            })
+            .then(({ error }) => {
+              if (active && error) {
+                setCourierLocationError(`No se pudo compartir tu ubicación: ${error.message}`);
+              }
+            }, (error: unknown) => {
+              if (active) {
+                const message = error instanceof Error ? error.message : String(error);
+                setCourierLocationError(`No se pudo compartir tu ubicación: ${message}`);
+              }
+            });
+        },
+        (error) => {
+          if (active) {
+            setCourierLocationError(
+              error.code === error.PERMISSION_DENIED
+                ? "Permite el acceso a la ubicación para compartir tu recorrido."
+                : "No se pudo obtener el GPS. Verifica la señal y vuelve a intentar.",
+            );
+          }
+        },
+        { enableHighAccuracy: true, maximumAge: 5000, timeout: 15000 },
+      );
+
+      return () => {
+        active = false;
+        navigator.geolocation.clearWatch(watchId);
+      };
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      setCourierLocationError(`No se pudo iniciar el GPS: ${message}`);
+    }
+  }, [activeTrackingOrderId, cashierOrders, user?.authUserId, user?.role]);
 
   useEffect(() => {
     if (user?.role !== "gerente" || !supabase) {
@@ -826,6 +1516,7 @@ export default function App() {
     window.setTimeout(() => setToast(""), 3000);
   }
   useEffect(() => {
+    if (supabase) return;
     if (
       cashierStorageError &&
       !cashierOrders.length &&
@@ -849,6 +1540,7 @@ export default function App() {
     }
   }, [cashierOrders, closedOrderIds, cashClosures, cashierStorageError]);
   useEffect(() => {
+    if (supabase) return;
     function syncCashierData(event: StorageEvent) {
       if (event.key !== cashierDataStorageKey && event.key !== null) return;
       const data = loadCashierData();
@@ -861,13 +1553,35 @@ export default function App() {
     return () => window.removeEventListener("storage", syncCashierData);
   }, []);
   function changeQty(id: number, delta: number) {
-    setCart((c) => ({ ...c, [id]: Math.max(0, (c[id] || 0) + delta) }));
+    const product = products.find((item) => item.id === id);
+    if (!product) return;
+    setCart((current) => {
+      const nextQuantity = Math.max(0, (current[id] || 0) + delta);
+      const boundedQuantity =
+        product.stockQuantity === null || product.stockQuantity === undefined
+          ? nextQuantity
+          : Math.min(nextQuantity, product.stockQuantity);
+      return { ...current, [id]: boundedQuantity };
+    });
+  }
+  async function captureCustomerLocation() {
+    setCustomerLocationError("");
+    setCustomerLocationLoading(true);
+    try {
+      const coordinates = await getCurrentCoordinates();
+      setCustomerCoordinates(coordinates);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      setCustomerLocationError(message);
+    } finally {
+      setCustomerLocationLoading(false);
+    }
   }
   function goHome() {
     setModal(null);
     document.getElementById("inicio")?.scrollIntoView({ behavior: "smooth" });
   }
-  function saveProfile(event: FormEvent<HTMLFormElement>) {
+  async function saveProfile(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const profile = {
       ...details,
@@ -877,6 +1591,33 @@ export default function App() {
       address: details.address.trim(),
       reference: details.reference.trim(),
     };
+    if (supabase && user?.authUserId) {
+      try {
+        const { error } = await supabase
+          .from("profiles")
+          .update({
+            first_name: profile.name,
+            last_name: profile.surname,
+            phone: profile.phone,
+            address: profile.address,
+            reference: profile.reference,
+          })
+          .eq("id", user.authUserId);
+        if (error) {
+          setProfileStorageError(`No se pudo guardar tu perfil: ${error.message}`);
+          return;
+        }
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        setProfileStorageError(`No se pudo guardar tu perfil: ${message}`);
+        return;
+      }
+      setDetails(profile);
+      setProfileStorageError("");
+      setModal(null);
+      notify("Perfil guardado en tu cuenta.");
+      return;
+    }
     try {
       window.localStorage.setItem(customerProfileStorageKey, JSON.stringify(profile));
       setDetails(profile);
@@ -885,6 +1626,123 @@ export default function App() {
       notify("Perfil guardado en este navegador.");
     } catch {
       setProfileStorageError("No se pudieron guardar los datos del perfil en este navegador.");
+    }
+  }
+  async function submitCheckout(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (step < 3) {
+      setStep(step + 1);
+      return;
+    }
+
+    setCheckoutError("");
+    if (!items.length) {
+      setCheckoutError("Agrega al menos un producto antes de finalizar el pedido.");
+      return;
+    }
+    if (checkoutSubmitting) return;
+
+    setCheckoutSubmitting(true);
+    try {
+      if (supabase) {
+        if (!user?.authUserId) {
+          setCheckoutError("Inicia sesión con una cuenta de cliente para realizar el pedido.");
+          return;
+        }
+        const { data, error } = await supabase.rpc("place_order", {
+          p_first_name: details.name.trim(),
+          p_last_name: details.surname.trim(),
+          p_phone: details.phone.trim(),
+          p_fulfillment: delivery ? "delivery" : "pickup",
+          p_delivery_address: delivery ? details.address.trim() : "",
+          p_delivery_reference: delivery ? details.reference.trim() : "",
+          p_delivery_latitude: delivery ? customerCoordinates?.latitude ?? null : null,
+          p_delivery_longitude: delivery ? customerCoordinates?.longitude ?? null : null,
+          p_notes: orderNote.trim(),
+          p_payment:
+            payment === "Yape"
+              ? "yape"
+              : payment === "Plin"
+                ? "plin"
+                : payment === "Visa"
+                  ? "visa"
+                  : "cash",
+          p_items: items.map((product) => ({
+            product_id: product.id,
+            quantity: cart[product.id],
+          })),
+        });
+        if (error) {
+          setCheckoutError(`No se pudo registrar el pedido: ${error.message}`);
+          return;
+        }
+        const orderId = finiteNumber(data);
+        if (orderId === null) {
+          setCheckoutError("Supabase no devolvió un identificador de pedido válido.");
+          return;
+        }
+        setLastOrderId(orderId);
+        try {
+          const totalResult = await supabase
+            .from("orders")
+            .select("total")
+            .eq("id", orderId)
+            .single();
+          const totalRow: unknown = totalResult.data;
+          if (totalResult.error) {
+            setCheckoutError(
+              `El pedido se registró, pero no se pudo consultar su total: ${totalResult.error.message}`,
+            );
+          } else if (
+            typeof totalRow !== "object" ||
+            totalRow === null ||
+            !("total" in totalRow) ||
+            finiteNumber(totalRow.total) === null
+          ) {
+            setCheckoutError("El pedido se registró, pero Supabase devolvió un total no válido.");
+          } else {
+            setLastOrderTotal(Number(totalRow.total));
+          }
+        } catch (error) {
+          const message = error instanceof Error ? error.message : String(error);
+          setCheckoutError(`El pedido se registró, pero no se pudo consultar su total: ${message}`);
+        }
+        setDetails({
+          ...details,
+          name: details.name.trim(),
+          surname: details.surname.trim(),
+          phone: details.phone.trim(),
+          address: details.address.trim(),
+          reference: details.reference.trim(),
+        });
+        setOrderRefreshVersion((version) => version + 1);
+      } else {
+        const orderedItems = items
+          .map((product) => `${cart[product.id]} x ${product.name}`)
+          .join(", ");
+        addCashierOrder({
+          customer: `${details.name} ${details.surname}`.trim(),
+          phone: details.phone,
+          address: delivery
+            ? [details.address, details.reference].filter(Boolean).join(" · ")
+            : "Recojo en el local",
+          summary: orderNote.trim()
+            ? `${orderedItems} · Nota: ${orderNote.trim()}`
+            : orderedItems,
+          total: subtotal + shipping,
+          payment,
+          fulfillment: delivery ? "delivery" : "pickup",
+          deliveryLocation: delivery ? customerCoordinates : null,
+        });
+      }
+
+      setStep(4);
+      notify(supabase ? "Pedido registrado correctamente." : "Pedido enviado al panel de Caja.");
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      setCheckoutError(`No se pudo registrar el pedido: ${message}`);
+    } finally {
+      setCheckoutSubmitting(false);
     }
   }
   function login(event: FormEvent<HTMLFormElement>) {
@@ -902,7 +1760,7 @@ export default function App() {
       });
       setModal(null);
       setLoginError("");
-      notify("¡Bienvenido a Brasa & Fuego!");
+      notify("¡Bienvenido a Brasseros!");
     } else setLoginError("Revisa el usuario y la contraseña de demostración.");
   }
   async function submitSupabaseAuth(event: FormEvent<HTMLFormElement>) {
@@ -954,6 +1812,99 @@ export default function App() {
     }
   }
 
+  async function sendPasswordRecovery(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!supabase) {
+      setLoginError("Configura Supabase para recuperar tu cuenta.");
+      return;
+    }
+
+    const formData = new FormData(event.currentTarget);
+    const email = String(formData.get("email") ?? "").trim();
+    setLoginError("");
+    setAuthMessage("");
+    setAuthSubmitting(true);
+    try {
+      const { error } = await supabase.auth.resetPasswordForEmail(email, {
+        redirectTo: window.location.origin,
+      });
+      if (error) {
+        setLoginError(`No se pudo enviar el correo de recuperación: ${error.message}`);
+      } else {
+        setAuthMessage("Si el correo está registrado, recibirás un enlace para recuperar tu cuenta.");
+      }
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      setLoginError(`No se pudo enviar el correo de recuperación: ${message}`);
+    } finally {
+      setAuthSubmitting(false);
+    }
+  }
+
+  async function submitPasswordRecovery(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!supabase) {
+      setLoginError("Supabase no está configurado.");
+      return;
+    }
+
+    const formData = new FormData(event.currentTarget);
+    const password = String(formData.get("password"));
+    const passwordConfirmation = String(formData.get("password_confirmation"));
+    if (password.length < 8) {
+      setLoginError("La contraseña debe tener al menos 8 caracteres.");
+      return;
+    }
+    if (password !== passwordConfirmation) {
+      setLoginError("Las contraseñas no coinciden.");
+      return;
+    }
+
+    setLoginError("");
+    setAuthSubmitting(true);
+    try {
+      const { error } = await supabase.auth.updateUser({ password });
+      if (error) {
+        setLoginError(`No se pudo actualizar la contraseña: ${error.message}`);
+      } else {
+        setPasswordRecoveryActive(false);
+        notify("Tu contraseña se actualizó correctamente.");
+      }
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      setLoginError(`No se pudo actualizar la contraseña: ${message}`);
+    } finally {
+      setAuthSubmitting(false);
+    }
+  }
+
+  async function returnToLogin() {
+    if (!supabase) {
+      setPasswordRecoveryActive(false);
+      navigateAuthPage("login");
+      return;
+    }
+
+    setLoginError("");
+    setAuthSubmitting(true);
+    try {
+      const { error } = await supabase.auth.signOut();
+      if (error) {
+        setLoginError(`No se pudo volver al inicio de sesión: ${error.message}`);
+        return;
+      }
+
+      setPasswordRecoveryActive(false);
+      setUser(null);
+      navigateAuthPage("login");
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      setLoginError(`No se pudo volver al inicio de sesión: ${message}`);
+    } finally {
+      setAuthSubmitting(false);
+    }
+  }
+
   async function loginWithGoogle() {
     const client = supabase;
     if (!client) {
@@ -974,6 +1925,10 @@ export default function App() {
   }
   async function logout() {
     setModal(null);
+    setAdminOrdersOpen(false);
+    setCustomerCoordinates(null);
+    setActiveTrackingOrderId(null);
+    setCourierCoordinates(null);
     if (user?.authUserId && supabase) {
       const { error } = await supabase.auth.signOut();
       if (error) {
@@ -1034,7 +1989,13 @@ export default function App() {
         setStaffSuccess(
           data.action === "invited"
             ? `Se envió una invitación a ${email}.`
-            : `Se asignó el rol de ${staffRole === "cashier" ? "Caja" : "administrador"} a ${email}.`,
+            : `Se asignó el rol de ${
+                staffRole === "cashier"
+                  ? "Caja"
+                  : staffRole === "delivery"
+                    ? "Repartidor"
+                    : "administrador"
+              } a ${email}.`,
         );
         await refreshManagerAccounts();
       }
@@ -1048,14 +2009,85 @@ export default function App() {
   function addCashierOrder(order: Omit<CashierOrder, "id" | "status">) {
     setCashierOrders((orders) => [{ ...order, id: Date.now(), status: "new" }, ...orders]);
   }
-  function updateCashierOrder(id: number, status: CashierOrderStatus) {
+  async function updateCashierOrder(id: number, status: CashierOrderStatus) {
+    if (supabase) {
+      setOrderDataError("");
+      try {
+        const { error } = await supabase.rpc("update_order_status", {
+          p_order_id: id,
+          p_status: status,
+        });
+        if (error) {
+          setOrderDataError(`No se pudo actualizar el pedido: ${error.message}`);
+          return;
+        }
+        setOrderRefreshVersion((version) => version + 1);
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        setOrderDataError(`No se pudo actualizar el pedido: ${message}`);
+      }
+      return;
+    }
     setCashierOrders((orders) =>
       orders.map((order) => (order.id === id ? { ...order, status } : order)),
     );
   }
-  function closeCash() {
+  async function assignDeliveryCourier(orderId: number) {
+    const courierId = selectedCourierByOrder[orderId];
+    if (!courierId) {
+      setOrderDataError("Selecciona un repartidor antes de asignarlo.");
+      return;
+    }
+    if (!supabase) {
+      setOrderDataError("Supabase debe estar configurado para asignar repartidores.");
+      return;
+    }
+    setOrderDataError("");
+    try {
+      const { error } = await supabase.rpc("staff_assign_delivery_courier", {
+        p_order_id: orderId,
+        p_courier_id: courierId,
+      });
+      if (error) {
+        setOrderDataError(`No se pudo asignar el repartidor: ${error.message}`);
+        return;
+      }
+      setSelectedCourierByOrder((selected) => {
+        const next = { ...selected };
+        delete next[orderId];
+        return next;
+      });
+      setOrderRefreshVersion((version) => version + 1);
+      notify("Repartidor asignado al pedido.");
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      setOrderDataError(`No se pudo asignar el repartidor: ${message}`);
+    }
+  }
+  async function closeCash(printReceipt = false) {
     if (!deliveredOrders.length) {
       notify("No hay pedidos entregados pendientes de cierre.");
+      return;
+    }
+    if (supabase) {
+      setCashCloseSubmitting(true);
+      setOrderDataError("");
+      try {
+        const { error } = await supabase.rpc("close_delivered_orders");
+        if (error) {
+          setOrderDataError(`No se pudo cerrar la caja: ${error.message}`);
+          return;
+        }
+        setOrderRefreshVersion((version) => version + 1);
+        if (printReceipt) window.print();
+        setCashCloseModalOpen(false);
+        notify("Cierre de caja registrado.");
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        setOrderDataError(`No se pudo cerrar la caja: ${message}`);
+      } finally {
+        setCashCloseSubmitting(false);
+      }
       return;
     }
     const orderIds = deliveredOrders.map((order) => order.id);
@@ -1069,6 +2101,8 @@ export default function App() {
       ...closures,
     ]);
     setClosedOrderIds((closed) => new Set([...closed, ...orderIds]));
+    if (printReceipt) window.print();
+    setCashCloseModalOpen(false);
     notify("Cierre de caja registrado.");
   }
   async function saveProduct(event: FormEvent<HTMLFormElement>) {
@@ -1077,34 +2111,171 @@ export default function App() {
     const data = new FormData(form);
     const imageFile = data.get("image");
     let image = editing?.image || chicken;
-    if (imageFile instanceof File && imageFile.size > 0) {
-      if (!imageFile.type.startsWith("image/")) {
-        setImageError("Selecciona un archivo de imagen válido.");
-        return;
+    let uploadedImagePath: string | null = null;
+    const stockText = String(data.get("stock_quantity") ?? "").trim();
+    const stockQuantity = stockText === "" ? null : Number(stockText);
+    if (
+      stockQuantity !== null &&
+      (!Number.isInteger(stockQuantity) || stockQuantity < 0)
+    ) {
+      setImageError("El stock debe ser un número entero igual o mayor que cero.");
+      return;
+    }
+
+    try {
+      if (imageFile instanceof File && imageFile.size > 0) {
+        if (!imageFile.type.startsWith("image/")) {
+          setImageError("Selecciona un archivo de imagen válido.");
+          return;
+        }
+        if (supabase) {
+          uploadedImagePath = `products/${crypto.randomUUID()}`;
+          const { error } = await supabase.storage
+            .from("product-images")
+            .upload(uploadedImagePath, imageFile, {
+              cacheControl: "3600",
+              contentType: imageFile.type,
+              upsert: false,
+            });
+          if (error) {
+            setImageError(`No se pudo subir la imagen: ${error.message}`);
+            return;
+          }
+          image = supabase.storage.from("product-images").getPublicUrl(uploadedImagePath)
+            .data.publicUrl;
+        } else {
+          image = await readImageAsDataUrl(imageFile);
+        }
       }
+
+      const productDetails = {
+        name: String(data.get("name") ?? "").trim(),
+        description: String(data.get("description") ?? "").trim(),
+        price: Number(data.get("price")),
+        category: String(data.get("category") ?? ""),
+        image,
+        ...(editing?.tag ? { tag: editing.tag } : {}),
+        ...(editing?.oldPrice !== undefined ? { oldPrice: editing.oldPrice } : {}),
+        stockQuantity,
+      };
+
+      if (supabase) {
+        const productData = {
+          name: productDetails.name,
+          description: productDetails.description,
+          price: productDetails.price,
+          old_price: editing?.oldPrice ?? null,
+          category: productDetails.category,
+          image_url: image,
+          tag: editing?.tag ?? null,
+          stock_quantity: stockQuantity,
+          is_active: editing?.isActive ?? true,
+          sort_order: editing?.sortOrder ?? products.length,
+        };
+        const result = editing
+          ? await supabase
+              .from("products")
+              .update(productData)
+              .eq("id", editing.id)
+              .select(
+                "id, name, description, price, old_price, category, image_url, tag, stock_quantity, is_active, sort_order",
+              )
+              .single()
+          : await supabase
+              .from("products")
+              .insert(productData)
+              .select(
+                "id, name, description, price, old_price, category, image_url, tag, stock_quantity, is_active, sort_order",
+              )
+              .single();
+        if (result.error) {
+          let message = result.error.message;
+          if (uploadedImagePath) {
+            const { error: cleanupError } = await supabase.storage
+              .from("product-images")
+              .remove([uploadedImagePath]);
+            if (cleanupError) {
+              message += ` Además, no se pudo limpiar la imagen subida: ${cleanupError.message}`;
+            }
+          }
+          setImageError(`No se pudo guardar el producto: ${message}`);
+          return;
+        }
+        if (!isDatabaseProduct(result.data)) {
+          setImageError("Supabase devolvió el producto guardado con un formato no válido.");
+          return;
+        }
+        const savedProduct = mapDatabaseProduct(result.data);
+        setProducts((current) =>
+          editing
+            ? current.map((product) => (product.id === editing.id ? savedProduct : product))
+            : [...current, savedProduct],
+        );
+      } else {
+        const product: Product = { id: editing?.id || Date.now(), ...productDetails };
+        setProducts((current) =>
+          editing
+            ? current.map((item) => (item.id === editing.id ? product : item))
+            : [...current, product],
+        );
+      }
+
+      setEditing(null);
+      setImagePreview(null);
+      setImageError("");
+      form.reset();
+      notify(supabase ? "Producto guardado en la carta." : "Producto guardado en esta demostración.");
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      setImageError(`No se pudo guardar el producto: ${message}`);
+    }
+  }
+  async function deleteProduct(product: Product) {
+    if (!window.confirm(`¿Eliminar ${product.name} de la carta?`)) return;
+    if (supabase) {
+      setCatalogError("");
       try {
-        image = await readImageAsDataUrl(imageFile);
-      } catch {
-        setImageError("No se pudo cargar la imagen. Inténtalo nuevamente.");
+        const { error } = await supabase
+          .from("products")
+          .delete()
+          .eq("id", product.id)
+          .select("id")
+          .single();
+        if (error) {
+          setCatalogError(`No se pudo eliminar el producto: ${error.message}`);
+          return;
+        }
+        const storageMarker = "/storage/v1/object/public/product-images/";
+        const markerIndex = product.image.indexOf(storageMarker);
+        if (markerIndex >= 0) {
+          const imagePath = product.image
+            .slice(markerIndex + storageMarker.length)
+            .split("?")[0];
+          const { error: imageError } = await supabase.storage
+            .from("product-images")
+            .remove([imagePath]);
+          if (imageError) {
+            setCatalogError(`Producto eliminado, pero no se pudo eliminar su imagen: ${imageError.message}`);
+          }
+        }
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        setCatalogError(`No se pudo eliminar el producto: ${message}`);
         return;
       }
     }
-    const product: Product = {
-      id: editing?.id || Date.now(),
-      name: String(data.get("name")),
-      description: String(data.get("description")),
-      price: Number(data.get("price")),
-      category: String(data.get("category")),
-      image,
-    };
-    setProducts((ps) =>
-      editing ? ps.map((p) => (p.id === editing.id ? product : p)) : [...ps, product],
-    );
-    setEditing(null);
-    setImagePreview(null);
-    setImageError("");
-    form.reset();
-    notify("Producto guardado en esta demostración");
+    setProducts((current) => current.filter((item) => item.id !== product.id));
+    setCart((current) => {
+      const next = { ...current };
+      delete next[product.id];
+      return next;
+    });
+    if (editing?.id === product.id) {
+      setEditing(null);
+      setImagePreview(null);
+      setImageError("");
+    }
+    notify(supabase ? "Producto eliminado de la carta." : "Producto eliminado de esta demostración.");
   }
   const cartContent = (
     <>
@@ -1119,7 +2290,13 @@ export default function App() {
           <Icon name="bike" size={16} />
           Delivery
         </button>
-        <button className={!delivery ? "selected" : ""} onClick={() => setDelivery(false)}>
+        <button
+          className={!delivery ? "selected" : ""}
+          onClick={() => {
+            setDelivery(false);
+            setCustomerCoordinates(null);
+          }}
+        >
           <Icon name="bag" size={15} />
           Para recoger
         </button>
@@ -1184,6 +2361,9 @@ export default function App() {
         disabled={!quantity}
         onClick={() => {
           setStep(1);
+          setCheckoutError("");
+          setLastOrderId(null);
+          setLastOrderTotal(null);
           setModal("checkout");
         }}
       >
@@ -1200,7 +2380,7 @@ export default function App() {
       <main className="login-page">
         <div className="login-shell">
           <section className="login-panel">
-            <div className="login-panel-icon" role="img" aria-label="Logotipo de Brasa y Fuego">
+            <div className="login-panel-icon" role="img" aria-label="Logotipo de Brasseros">
               <Icon name="flame" size={28} />
             </div>
             <h2>Verificando tu sesión</h2>
@@ -1211,8 +2391,127 @@ export default function App() {
     );
   }
 
+  if (passwordRecoveryActive) {
+    return (
+      <main className="login-page">
+        <div className="login-shell">
+          <section className="login-panel">
+            <div className="login-panel-icon" role="img" aria-label="Logotipo de Brasseros">
+              <Icon name="flame" size={28} />
+            </div>
+            <span className="eyebrow">RECUPERACIÓN DE CUENTA</span>
+            <h2>Restablece tu contraseña</h2>
+            <p className="modal-description">Elige una contraseña nueva para volver a tu cuenta.</p>
+            <form onSubmit={submitPasswordRecovery} className="form-stack">
+              <label>
+                Nueva contraseña
+                <input
+                  name="password"
+                  type="password"
+                  required
+                  minLength={8}
+                  autoComplete="new-password"
+                  placeholder="Mínimo 8 caracteres"
+                />
+              </label>
+              <label>
+                Confirma tu contraseña
+                <input
+                  name="password_confirmation"
+                  type="password"
+                  required
+                  minLength={8}
+                  autoComplete="new-password"
+                  placeholder="Repite tu contraseña"
+                />
+              </label>
+              {loginError && (
+                <p className="form-error" role="alert">
+                  {loginError}
+                </p>
+              )}
+              <button className="primary" type="submit" disabled={authSubmitting}>
+                {authSubmitting ? "Actualizando..." : "Guardar contraseña"}
+              </button>
+            </form>
+            <nav className="auth-page-links" aria-label="Navegación de cuenta">
+              <p>
+                <a
+                  href={authPageRoutes.login}
+                  aria-disabled={authSubmitting}
+                  onClick={(event) => {
+                    event.preventDefault();
+                    if (!authSubmitting) void returnToLogin();
+                  }}
+                >
+                  Volver al inicio
+                </a>
+              </p>
+            </nav>
+          </section>
+        </div>
+      </main>
+    );
+  }
+
   if (!user && (authPage === "terms" || authPage === "privacy")) {
     return <LegalPage page={authPage} />;
+  }
+
+  if (!user && authPage === "recover") {
+    return (
+      <main className="login-page">
+        <div className="login-shell">
+          <section className="login-panel">
+            <div className="login-panel-icon" role="img" aria-label="Logotipo de Brasseros">
+              <Icon name="flame" size={28} />
+            </div>
+            <span className="eyebrow">RECUPERACIÓN DE CUENTA</span>
+            <h2>Recuperar contraseña</h2>
+            <p className="modal-description">
+              Ingresa el correo asociado a tu cuenta y te enviaremos un enlace para restablecer tu
+              contraseña.
+            </p>
+            {isSupabaseConfigured ? (
+              <form onSubmit={sendPasswordRecovery} className="form-stack">
+                <label>
+                  Correo electrónico
+                  <input
+                    name="email"
+                    type="email"
+                    required
+                    autoComplete="email"
+                    placeholder="nombre@correo.com"
+                  />
+                </label>
+                {loginError && (
+                  <p className="form-error" role="alert">
+                    {loginError}
+                  </p>
+                )}
+                {authMessage && (
+                  <p className="auth-success-message" role="status">
+                    {authMessage}
+                  </p>
+                )}
+                <button className="primary" type="submit" disabled={authSubmitting}>
+                  {authSubmitting ? "Enviando..." : "Enviar enlace"}
+                </button>
+              </form>
+            ) : (
+              <p className="form-error" role="alert">
+                Configura Supabase para recuperar tu cuenta.
+              </p>
+            )}
+            <nav className="auth-page-links" aria-label="Navegación de cuenta">
+              <p>
+                <a href={authPageRoutes.login}>Volver a iniciar sesión</a>
+              </p>
+            </nav>
+          </section>
+        </div>
+      </main>
+    );
   }
 
   if (!user) {
@@ -1221,10 +2520,10 @@ export default function App() {
       <main className="login-page">
         <div className="login-shell">
           <section className="login-panel">
-            <div className="login-panel-icon" role="img" aria-label="Logotipo de Brasa y Fuego">
+            <div className="login-panel-icon" role="img" aria-label="Logotipo de Brasseros">
               <Icon name="flame" size={28} />
             </div>
-            <span className="eyebrow">BIENVENIDO A LA BUENA BRASA</span>
+            <span className="eyebrow">BIENVENIDO A BRASSEROS</span>
             <h2>{isSignupPage ? "Crea tu cuenta" : "Inicia sesión"}</h2>
             <p className="modal-description">
               {isSignupPage
@@ -1295,6 +2594,16 @@ export default function App() {
                         : "Ingresar"}
                     {!authSubmitting && <Icon name="arrow" size={17} />}
                   </button>
+                  {!isSignupPage && (
+                    <button
+                      className="forgot-account-link"
+                      type="button"
+                      onClick={() => navigateAuthPage("recover")}
+                    >
+                      <span>¿Olvidaste tu contraseña?</span>{" "}
+                      <span className="forgot-account-action">Recuperar contraseña</span>
+                    </button>
+                  )}
                 </form>
                 <div className="login-divider" aria-hidden="true">
                   <span>o</span>
@@ -1351,9 +2660,7 @@ export default function App() {
               disabled={!isSupabaseConfigured || googleLoginLoading}
               aria-label={isSignupPage ? "Registrarse con Google" : "Continuar con Google"}
             >
-              <span className="google-auth-mark" aria-hidden="true">
-                G
-              </span>
+              <img className="google-auth-mark" src="/logo/google.png" alt="" aria-hidden="true" />
               <span>
                 {googleLoginLoading
                   ? "Conectando con Google..."
@@ -1399,12 +2706,14 @@ export default function App() {
             </nav>
           </section>
         </div>
-        <p className="login-page-footer">BRASA & FUEGO · HECHO A FUEGO LENTO</p>
+        <p className="login-page-footer">BRASSEROS · HECHO A FUEGO LENTO</p>
       </main>
     );
   }
 
   const hasManagementLayout = user.role === "admin" || user.role === "gerente";
+  const showManagementPanel =
+    hasManagementLayout && !(user.role === "admin" && adminOrdersOpen);
 
   return (
     <div
@@ -1413,7 +2722,7 @@ export default function App() {
           ? user.role === "gerente"
             ? "manager-session"
             : "admin-session"
-          : user.role === "caja"
+          : user.role === "caja" || user.role === "delivery"
             ? "cashier-session"
             : "app app-with-floating-cart"
       }
@@ -1428,12 +2737,12 @@ export default function App() {
       </div>
       <header className="site-header">
         <div className="header-inner">
-          <a className="brand" href="#" aria-label="Brasa y Fuego inicio">
+          <a className="brand" href="#" aria-label="Brasseros inicio">
             <span className="brand-mark">
               <Icon name="flame" size={31} />
             </span>
             <span>
-              BRASA<span className="amp">&</span>FUEGO<small>POLLERÍA · BROASTER · PARRILLAS</small>
+              BRASSEROS<small>POLLERÍA · BROASTER · PARRILLAS</small>
             </span>
           </a>
           <div className="header-actions">
@@ -1531,6 +2840,12 @@ export default function App() {
                 <h3>{category === "Todos" ? "Los favoritos de la casa" : category}</h3>
                 <span>{filtered.length} opciones para disfrutar</span>
               </div>
+              {catalogLoading && <p role="status">Cargando la carta...</p>}
+              {catalogError && (
+                <p className="form-error" role="alert">
+                  {catalogError}
+                </p>
+              )}
               <div className="product-grid">
                 {filtered.map((p, index) => (
                   <article className="product-card" key={p.id}>
@@ -1547,6 +2862,11 @@ export default function App() {
                       <span className="product-category">{p.category}</span>
                       <h3>{p.name}</h3>
                       <p>{p.description}</p>
+                      {p.stockQuantity !== null && p.stockQuantity !== undefined && (
+                        <small className="product-stock">
+                          {p.stockQuantity === 0 ? "Agotado" : `${p.stockQuantity} disponibles`}
+                        </small>
+                      )}
                       <div className="product-bottom">
                         <div>
                           <strong>{money(p.price)}</strong>
@@ -1562,6 +2882,11 @@ export default function App() {
                             </button>
                             <span>{cart[p.id]}</span>
                             <button
+                              disabled={
+                                p.stockQuantity !== null &&
+                                p.stockQuantity !== undefined &&
+                                cart[p.id] >= p.stockQuantity
+                              }
                               onClick={() => changeQty(p.id, 1)}
                               aria-label={`Agregar ${p.name}`}
                             >
@@ -1571,11 +2896,17 @@ export default function App() {
                         ) : (
                           <button
                             className="add-button"
+                            disabled={
+                              catalogLoading ||
+                              (p.stockQuantity !== null &&
+                                p.stockQuantity !== undefined &&
+                                p.stockQuantity === 0)
+                            }
                             onClick={() => changeQty(p.id, 1)}
                             aria-label={`Agregar ${p.name}`}
                           >
                             <Icon name="plus" size={19} />
-                            <span>Agregar</span>
+                            <span>{p.stockQuantity === 0 ? "Agotado" : "Agregar"}</span>
                           </button>
                         )}
                       </div>
@@ -1611,15 +2942,16 @@ export default function App() {
               <Icon name="flame" size={26} />
             </span>
             <span>
-              BRASA<span className="amp">&</span>FUEGO<small>EL SABOR QUE SIEMPRE PROVOCA.</small>
+              BRASSEROS<small>EL SABOR QUE SIEMPRE PROVOCA.</small>
             </span>
           </a>
           <span>Hecho a fuego lento. Disfrutado sin apuro.</span>
-          <small>© {new Date().getFullYear()} Brasa & Fuego</small>
+          <small>© {new Date().getFullYear()} Brasseros</small>
         </div>
         <div className="demo-footer">
-          Versión de demostración · Los datos son temporales y no se procesan pedidos ni pagos
-          reales.
+          {supabase
+            ? "Pedidos y catálogo conectados al restaurante · Los pagos se realizan presencialmente."
+            : "Versión de demostración · Los datos son temporales y los pedidos no se envían al restaurante."}
         </div>
       </footer>
         </>
@@ -1666,20 +2998,26 @@ export default function App() {
         </div>
       )}
 
-      {user.role === "caja" && (
+      {(user.role === "caja" || (user.role === "admin" && adminOrdersOpen)) && (
         <>
           <header className="cashier-page-header">
-            <a className="brand" href="#" aria-label="Brasa y Fuego panel de caja">
+            <a className="brand" href="#" aria-label="Brasseros panel de caja">
               <span className="brand-mark">
                 <Icon name="bag" size={25} />
               </span>
               <span>
-                BRASA<span className="amp">&</span>FUEGO<small>PANEL DE CAJA</small>
+                BRASSEROS<small>PANEL DE CAJA</small>
               </span>
             </a>
-            <button className="text-button" onClick={() => void logout()}>
-              Cerrar sesión <Icon name="arrow" size={16} />
-            </button>
+            {user.role === "admin" ? (
+              <button className="text-button" onClick={() => setAdminOrdersOpen(false)}>
+                Volver a administración <Icon name="arrow" size={16} />
+              </button>
+            ) : (
+              <button className="text-button" onClick={() => void logout()}>
+                Cerrar sesión <Icon name="arrow" size={16} />
+              </button>
+            )}
           </header>
           <main className="cashier-dashboard">
             <div className="cashier-title">
@@ -1689,6 +3027,11 @@ export default function App() {
               {cashierStorageError && (
                 <p className="cashier-storage-warning" role="alert">
                   {cashierStorageError}
+                </p>
+              )}
+              {orderDataError && (
+                <p className="form-error" role="alert">
+                  {orderDataError}
                 </p>
               )}
             </div>
@@ -1706,8 +3049,20 @@ export default function App() {
                   <h2>Pedidos</h2>
                   <p>{cashierOrders.length} pedidos registrados</p>
                 </div>
+                <button
+                  className="secondary"
+                  type="button"
+                  onClick={() => setOrderRefreshVersion((version) => version + 1)}
+                  disabled={orderDataLoading}
+                >
+                  {orderDataLoading ? "Actualizando..." : "Actualizar pedidos"}
+                </button>
               </div>
-              {cashierOrders.length === 0 ? (
+              {orderDataLoading && cashierOrders.length === 0 ? (
+                <div className="cashier-empty">
+                  <p>Cargando pedidos...</p>
+                </div>
+              ) : cashierOrders.length === 0 ? (
                 <div className="cashier-empty">
                   <Icon name="bag" size={28} />
                   <p>Aún no hay pedidos. Aparecerán aquí cuando un cliente finalice su compra.</p>
@@ -1740,7 +3095,7 @@ export default function App() {
                                   <strong>{money(order.total)}</strong>
                                 </div>
                                 <span className={`cashier-status status-${order.status}`}>
-                                  {cashierStatusLabel[order.status]}
+                                  {orderStatusLabel(order)}
                                 </span>
                                 <dl className="cashier-order-details">
                                   <div>
@@ -1759,7 +3114,23 @@ export default function App() {
                                     <dt>Modo de pago</dt>
                                     <dd>{order.payment || "No especificado"}</dd>
                                   </div>
+                                  {order.courierId && (
+                                    <div>
+                                      <dt>Repartidor</dt>
+                                      <dd>
+                                        {courierAccounts.find(
+                                          (courier) => courier.id === order.courierId,
+                                        )?.email || "Asignado"}
+                                      </dd>
+                                    </div>
+                                  )}
                                 </dl>
+                                {order.deliveryLocation && (
+                                  <GoogleMapLocation
+                                    origin={order.deliveryLocation}
+                                    title={`Destino del pedido ${order.id}`}
+                                  />
+                                )}
                                 {order.status === "new" && (
                                   <button
                                     className="primary cashier-order-action"
@@ -1769,24 +3140,88 @@ export default function App() {
                                   </button>
                                 )}
                                 {order.status === "accepted" && (
-                                  <div className="cashier-order-actions">
-                                    <a
-                                      className="secondary cashier-whatsapp"
-                                      href={`https://wa.me/?text=${encodeURIComponent(
-                                        `Hola, solicito un motorizado para el pedido #${String(order.id).slice(-6)}. Cliente: ${order.customer}. Teléfono: ${order.phone}. Dirección: ${order.address}. Pedido: ${order.summary}. Pago: ${order.payment || "No especificado"}. Total: ${money(order.total)}.`,
-                                      )}`}
-                                      target="_blank"
-                                      rel="noopener noreferrer"
-                                    >
-                                      Solicitar motorizado por WhatsApp
-                                    </a>
+                                  order.fulfillment === "pickup" ? (
                                     <button
                                       className="primary cashier-order-action"
-                                      onClick={() => updateCashierOrder(order.id, "riderRequested")}
+                                      onClick={() =>
+                                        updateCashierOrder(order.id, "readyForPickup")
+                                      }
                                     >
-                                      Marcar motorizado solicitado
+                                      Marcar listo para recoger <Icon name="check" size={17} />
                                     </button>
-                                  </div>
+                                  ) : (
+                                    <div className="cashier-order-actions">
+                                      {couriersLoading ? (
+                                        <p>Cargando repartidores...</p>
+                                      ) : courierAccounts.length ? (
+                                        <div className="courier-assignment">
+                                          <label>
+                                            Asignar repartidor
+                                            <select
+                                              value={selectedCourierByOrder[order.id] || ""}
+                                              onChange={(event) => {
+                                                const courierId = event.currentTarget.value;
+                                                setSelectedCourierByOrder((selected) => ({
+                                                  ...selected,
+                                                  [order.id]: courierId,
+                                                }));
+                                              }}
+                                            >
+                                              <option value="">Selecciona una cuenta</option>
+                                              {courierAccounts.map((courier) => (
+                                                <option key={courier.id} value={courier.id}>
+                                                  {courier.first_name || courier.last_name
+                                                    ? `${courier.first_name} ${courier.last_name}`.trim()
+                                                    : courier.email}
+                                                </option>
+                                              ))}
+                                            </select>
+                                          </label>
+                                          <button
+                                            className="primary cashier-order-action"
+                                            type="button"
+                                            disabled={!selectedCourierByOrder[order.id]}
+                                            onClick={() =>
+                                              void assignDeliveryCourier(order.id)
+                                            }
+                                          >
+                                            Asignar repartidor
+                                          </button>
+                                        </div>
+                                      ) : (
+                                        <p>
+                                          Aún no hay repartidores. El gerente puede invitarlos desde
+                                          su panel.
+                                        </p>
+                                      )}
+                                      <a
+                                        className="secondary cashier-whatsapp"
+                                        href={`https://wa.me/?text=${encodeURIComponent(
+                                          `Hola, solicito un motorizado para el pedido #${String(order.id).slice(-6)}. Cliente: ${order.customer}. Teléfono: ${order.phone}. Dirección: ${order.address}. Pedido: ${order.summary}. Pago: ${order.payment || "No especificado"}. Total: ${money(order.total)}.`,
+                                        )}`}
+                                        target="_blank"
+                                        rel="noopener noreferrer"
+                                      >
+                                        Solicitar motorizado por WhatsApp
+                                      </a>
+                                      <button
+                                        className="primary cashier-order-action"
+                                        onClick={() =>
+                                          updateCashierOrder(order.id, "riderRequested")
+                                        }
+                                      >
+                                        Marcar motorizado solicitado
+                                      </button>
+                                    </div>
+                                  )
+                                )}
+                                {order.status === "readyForPickup" && (
+                                  <button
+                                    className="primary cashier-order-action"
+                                    onClick={() => updateCashierOrder(order.id, "delivered")}
+                                  >
+                                    Marcar pedido recogido <Icon name="check" size={17} />
+                                  </button>
                                 )}
                                 {order.status === "riderRequested" && (
                                   <button
@@ -1859,7 +3294,7 @@ export default function App() {
                   <Icon name="close" />
                 </button>
                 <div className="cash-close-receipt">
-                  <span className="eyebrow">BRASA & FUEGO · CAJA</span>
+                  <span className="eyebrow">BRASSEROS · CAJA</span>
                   <h2 id="cash-close-title">Cierre de caja</h2>
                   <p className="cash-close-date">{new Date().toLocaleString("es-PE")}</p>
                   {deliveredOrders.length ? (
@@ -1913,14 +3348,11 @@ export default function App() {
                   </button>
                   <button
                     className="primary"
-                    disabled={!deliveredOrders.length}
-                    onClick={() => {
-                      window.print();
-                      closeCash();
-                      setCashCloseModalOpen(false);
-                    }}
+                    disabled={!deliveredOrders.length || cashCloseSubmitting}
+                    onClick={() => void closeCash(true)}
                   >
-                    Imprimir cierre <Icon name="check" size={17} />
+                    {cashCloseSubmitting ? "Registrando cierre..." : "Imprimir cierre"}
+                    {!cashCloseSubmitting && <Icon name="check" size={17} />}
                   </button>
                 </div>
               </section>
@@ -1929,23 +3361,163 @@ export default function App() {
         </>
       )}
 
-      {(hasManagementLayout || modal) && (
+      {user.role === "delivery" && (
         <>
-          {hasManagementLayout && (
+          <header className="cashier-page-header">
+            <a className="brand" href="#" aria-label="Brasseros panel de reparto">
+              <span className="brand-mark">
+                <Icon name="bike" size={25} />
+              </span>
+              <span>
+                BRASSEROS<small>PANEL DE REPARTO</small>
+              </span>
+            </a>
+            <button className="text-button" onClick={() => void logout()}>
+              Cerrar sesión <Icon name="arrow" size={16} />
+            </button>
+          </header>
+          <main className="cashier-dashboard">
+            <div className="cashier-title">
+              <span className="eyebrow">UBICACIÓN COMPARTIDA SOLO DURANTE EL REPARTO</span>
+              <h1>Mis entregas</h1>
+              <p>Inicia el GPS cuando salgas hacia el cliente y detenlo al terminar.</p>
+              {orderDataError && (
+                <p className="form-error" role="alert">
+                  {orderDataError}
+                </p>
+              )}
+              {courierLocationError && (
+                <p className="form-error" role="alert">
+                  {courierLocationError}
+                </p>
+              )}
+            </div>
+            <section className="cashier-orders">
+              <div className="cashier-section-heading">
+                <div>
+                  <h2>Pedidos asignados</h2>
+                  <p>{deliveryOrders.length} entregas activas</p>
+                </div>
+                <button
+                  className="secondary"
+                  type="button"
+                  onClick={() => setOrderRefreshVersion((version) => version + 1)}
+                  disabled={orderDataLoading}
+                >
+                  {orderDataLoading ? "Actualizando..." : "Actualizar pedidos"}
+                </button>
+              </div>
+              {orderDataLoading && !deliveryOrders.length ? (
+                <div className="cashier-empty">
+                  <p>Cargando pedidos...</p>
+                </div>
+              ) : deliveryOrders.length ? (
+                <div className="courier-delivery-list">
+                  {deliveryOrders.map((order) => {
+                    const isTracking = activeTrackingOrderId === order.id;
+                    const mapOrigin =
+                      isTracking && courierCoordinates
+                        ? courierCoordinates
+                        : order.deliveryLocation;
+                    return (
+                      <article className="cashier-order-card courier-delivery-card" key={order.id}>
+                        <div className="cashier-order-heading">
+                          <div>
+                            <span className="cashier-order-number">
+                              PEDIDO #{String(order.id).slice(-6)}
+                            </span>
+                            <h3>{order.customer}</h3>
+                          </div>
+                          <strong>{money(order.total)}</strong>
+                        </div>
+                        <span className={`cashier-status status-${order.status}`}>
+                          {orderStatusLabel(order)}
+                        </span>
+                        <dl className="cashier-order-details">
+                          <div>
+                            <dt>Teléfono</dt>
+                            <dd>{order.phone}</dd>
+                          </div>
+                          <div>
+                            <dt>Dirección</dt>
+                            <dd>{order.address}</dd>
+                          </div>
+                          <div>
+                            <dt>Pedido</dt>
+                            <dd>{order.summary}</dd>
+                          </div>
+                        </dl>
+                        {mapOrigin && (
+                          <GoogleMapLocation
+                            origin={mapOrigin}
+                            destination={
+                              isTracking && courierCoordinates ? order.deliveryLocation : null
+                            }
+                            title={`Ruta al pedido ${order.id}`}
+                          />
+                        )}
+                        <button
+                          className="primary cashier-order-action"
+                          type="button"
+                          onClick={() => {
+                            if (isTracking) {
+                              setActiveTrackingOrderId(null);
+                              setCourierCoordinates(null);
+                              setCourierLocationError("");
+                            } else {
+                              lastLocationWriteRef.current = 0;
+                              setCourierCoordinates(null);
+                              setCourierLocationError("");
+                              setActiveTrackingOrderId(order.id);
+                            }
+                          }}
+                        >
+                          {isTracking ? "Detener GPS" : "Iniciar GPS y compartir ubicación"}
+                          <Icon name={isTracking ? "close" : "bike"} size={17} />
+                        </button>
+                        {isTracking && (
+                          <p className="location-consent-note" role="status">
+                            Tu ubicación se comparte con el cliente de este pedido cada 10 segundos
+                            mientras el GPS esté activo.
+                          </p>
+                        )}
+                      </article>
+                    );
+                  })}
+                </div>
+              ) : (
+                <div className="cashier-empty">
+                  <Icon name="bike" size={28} />
+                  <p>No tienes entregas activas asignadas.</p>
+                </div>
+              )}
+            </section>
+          </main>
+        </>
+      )}
+
+      {(showManagementPanel || modal) && (
+        <>
+          {showManagementPanel && (
             <header className="admin-page-header">
               <a
                 className="brand"
                 href="#"
-                aria-label={`Brasa y Fuego ${user.role === "gerente" ? "gerencia" : "administración"}`}
+                aria-label={`Brasseros ${user.role === "gerente" ? "gerencia" : "administración"}`}
               >
                 <span className="brand-mark">
                   <Icon name={user.role === "gerente" ? "user" : "flame"} size={27} />
                 </span>
                 <span>
-                  BRASA<span className="amp">&</span>FUEGO
+                  BRASSEROS
                   <small>{user.role === "gerente" ? "PANEL GERENTE" : "ADMINISTRACIÓN"}</small>
                 </span>
               </a>
+              {user.role === "admin" && (
+                <button className="secondary" onClick={() => setAdminOrdersOpen(true)}>
+                  Gestionar pedidos
+                </button>
+              )}
               <button
                 className="text-button"
                 onClick={() => void logout()}
@@ -1955,12 +3527,12 @@ export default function App() {
             </header>
           )}
         <main
-          className={hasManagementLayout ? "admin-page-content" : "modal-backdrop"}
-          onClick={hasManagementLayout ? undefined : () => setModal(null)}
+          className={showManagementPanel ? "admin-page-content" : "modal-backdrop"}
+          onClick={showManagementPanel ? undefined : () => setModal(null)}
         >
           <section
             className={
-              hasManagementLayout
+              showManagementPanel
                 ? "admin-panel-view"
                 : `modal ${
                     modal === "cart"
@@ -1972,10 +3544,10 @@ export default function App() {
                           : ""
                   }`
             }
-            role={hasManagementLayout ? undefined : "dialog"}
-            aria-modal={hasManagementLayout ? undefined : true}
+            role={showManagementPanel ? undefined : "dialog"}
+            aria-modal={showManagementPanel ? undefined : true}
             aria-label={
-              hasManagementLayout
+              showManagementPanel
                 ? undefined
                 : modal === "cart"
                   ? "Tu carrito"
@@ -1985,9 +3557,9 @@ export default function App() {
                       ? "Perfil del cliente"
                       : "Completar pedido"
             }
-            onClick={hasManagementLayout ? undefined : (e) => e.stopPropagation()}
+            onClick={showManagementPanel ? undefined : (e) => e.stopPropagation()}
           >
-            {!hasManagementLayout && (
+            {!showManagementPanel && (
               <button className="modal-close" onClick={() => setModal(null)} aria-label="Cerrar">
                 <Icon name="close" />
               </button>
@@ -1997,7 +3569,9 @@ export default function App() {
                 <span className="eyebrow">TUS DATOS PARA EL PEDIDO</span>
                 <h2>Mi perfil</h2>
                 <p className="modal-description">
-                  Guarda tus datos en este navegador para completar tus pedidos más rápido.
+                  {supabase
+                    ? "Guarda tus datos en tu cuenta para completar tus pedidos más rápido."
+                    : "Guarda tus datos en este navegador para completar tus pedidos de demostración más rápido."}
                 </p>
                 <form className="form-stack" onSubmit={saveProfile}>
                   <div className="form-row">
@@ -2073,20 +3647,48 @@ export default function App() {
                 <span className="eyebrow">HISTORIAL DE COMPRA</span>
                 <h2>Mis pedidos</h2>
                 <p className="modal-description">
-                  Consulta el estado de los pedidos asociados al celular de tu perfil.
+                  Consulta el estado de los pedidos asociados a tu cuenta.
                 </p>
-                {!customerPhone ? (
+                <button
+                  className="secondary"
+                  type="button"
+                  onClick={() => setOrderRefreshVersion((version) => version + 1)}
+                  disabled={orderDataLoading}
+                >
+                  {orderDataLoading ? "Actualizando..." : "Actualizar pedidos"}
+                </button>
+                {orderDataError && (
+                  <p className="form-error" role="alert">
+                    {orderDataError}
+                  </p>
+                )}
+                {deliveryLocationError && (
+                  <p className="form-error" role="alert">
+                    {deliveryLocationError}
+                  </p>
+                )}
+                {!user.authUserId && !customerPhone ? (
                   <div className="customer-orders-empty">
                     <Icon name="user" size={26} />
-                    <p>Completa tu perfil para asociar y consultar tus pedidos.</p>
+                    <p>Completa tu perfil para consultar tus pedidos de demostración.</p>
                     <button className="secondary" onClick={() => setModal("profile")}>
                       Completar perfil
                     </button>
                   </div>
+                ) : orderDataLoading && !customerOrders.length ? (
+                  <div className="customer-orders-empty">
+                    <p>Cargando tus pedidos...</p>
+                  </div>
                 ) : customerOrders.length ? (
                   <div className="customer-orders-list">
                     {customerOrders.map((order) => {
-                      const currentTrackingIndex = customerTrackingSteps.findIndex(
+                      const trackingSteps =
+                        order.fulfillment === "pickup"
+                          ? customerPickupTrackingSteps
+                          : customerTrackingSteps;
+                      const liveLocation = deliveryLocations[order.id];
+                      const mapOrigin = liveLocation || order.deliveryLocation;
+                      const currentTrackingIndex = trackingSteps.findIndex(
                         ({ status }) => status === order.status,
                       );
                       return (
@@ -2097,7 +3699,7 @@ export default function App() {
                                 PEDIDO #{String(order.id).slice(-6)}
                               </span>
                               <span className={`cashier-status status-${order.status}`}>
-                                {cashierStatusLabel[order.status]}
+                                {orderStatusLabel(order)}
                               </span>
                             </div>
                             <strong>{money(order.total)}</strong>
@@ -2105,7 +3707,7 @@ export default function App() {
                           <p>{order.summary}</p>
                           <p className="customer-order-tracking-title">Seguimiento del pedido</p>
                           <ol className="customer-order-tracking" aria-label="Estados del pedido">
-                            {customerTrackingSteps.map((trackingStep, index) => {
+                            {trackingSteps.map((trackingStep, index) => {
                               const isComplete = index <= currentTrackingIndex;
                               const isCurrent = index === currentTrackingIndex;
                               return (
@@ -2125,6 +3727,32 @@ export default function App() {
                           <small>
                             {order.address} · Pago: {order.payment || "No especificado"}
                           </small>
+                          {order.fulfillment === "delivery" && mapOrigin && (
+                            <>
+                              <p className="customer-order-tracking-title">
+                                {liveLocation
+                                  ? "Ubicación actual del repartidor"
+                                  : order.courierId
+                                    ? "Ubicación de entrega · esperando GPS del repartidor"
+                                    : "Ubicación de entrega"}
+                              </p>
+                              <GoogleMapLocation
+                                origin={mapOrigin}
+                                destination={
+                                  liveLocation && order.deliveryLocation
+                                    ? order.deliveryLocation
+                                    : null
+                                }
+                                title={`Seguimiento del pedido ${order.id}`}
+                              />
+                              {liveLocation && (
+                                <small>
+                                  Última actualización:{" "}
+                                  {new Date(liveLocation.recordedAt).toLocaleTimeString("es-PE")}
+                                </small>
+                              )}
+                            </>
+                          )}
                         </article>
                       );
                     })}
@@ -2132,7 +3760,7 @@ export default function App() {
                 ) : (
                   <div className="customer-orders-empty">
                     <Icon name="bag" size={26} />
-                    <p>Aún no hay pedidos asociados a este número de celular.</p>
+                    <p>Aún no hay pedidos asociados a tu cuenta.</p>
                   </div>
                 )}
               </>
@@ -2144,31 +3772,7 @@ export default function App() {
                     <span className="eyebrow">YA CASI ESTÁ EN TU MESA</span>
                     <h2>Completa tu pedido</h2>
                     <CheckoutProgress activeStep={step + 1} />
-                    <form
-                      className="form-stack"
-                      onSubmit={(e) => {
-                        e.preventDefault();
-                        if (step === 3) {
-                          const orderedItems = items
-                            .map((product) => `${cart[product.id]} x ${product.name}`)
-                            .join(", ");
-                          addCashierOrder({
-                            customer: `${details.name} ${details.surname}`.trim(),
-                            phone: details.phone,
-                            address: delivery
-                              ? [details.address, details.reference].filter(Boolean).join(" · ")
-                              : "Recojo en el local",
-                            summary: orderNote.trim()
-                              ? `${orderedItems} · Nota: ${orderNote.trim()}`
-                              : orderedItems,
-                            total: subtotal + shipping,
-                            payment,
-                          });
-                          notify("Pedido enviado al panel de Caja.");
-                          setStep(4);
-                        } else setStep(step + 1);
-                      }}
-                    >
+                    <form className="form-stack" onSubmit={(event) => void submitCheckout(event)}>
                       {step === 1 && (
                         <>
                           <div className="form-row">
@@ -2243,6 +3847,43 @@ export default function App() {
                                   placeholder="Departamento, piso o punto de referencia"
                                 />
                               </label>
+                              <button
+                                type="button"
+                                className="secondary"
+                                onClick={() => void captureCustomerLocation()}
+                                disabled={customerLocationLoading}
+                              >
+                                {customerLocationLoading
+                                  ? "Obteniendo ubicación..."
+                                  : customerCoordinates
+                                    ? "Actualizar mi ubicación GPS"
+                                    : "Usar mi ubicación GPS"}
+                              </button>
+                              <p className="location-consent-note">
+                                {supabase
+                                  ? "La ubicación es opcional. Si la compartes, se guardará con el pedido para ayudar al repartidor a encontrar la dirección."
+                                  : "La ubicación es opcional y solo se guarda en esta demostración local; no se enviará a un repartidor."}
+                              </p>
+                              {customerLocationError && (
+                                <p className="form-error" role="alert">
+                                  {customerLocationError}
+                                </p>
+                              )}
+                              {customerCoordinates && (
+                                <>
+                                  <GoogleMapLocation
+                                    origin={customerCoordinates}
+                                    title="Ubicación de entrega seleccionada"
+                                  />
+                                  <button
+                                    type="button"
+                                    className="text-button"
+                                    onClick={() => setCustomerCoordinates(null)}
+                                  >
+                                    Quitar ubicación GPS
+                                  </button>
+                                </>
+                              )}
                               <div className="info-box">
                                 <Icon name="clock" size={19} />
                                 <span>
@@ -2256,8 +3897,8 @@ export default function App() {
                                 <span>
                                   <b>Seguimiento del pedido</b>
                                   <br />
-                                  Consulta los cambios de estado desde Mis pedidos. No incluye
-                                  ubicación GPS en vivo.
+                                  Consulta el estado y, cuando el repartidor comparta su recorrido,
+                                  su ubicación en Mis pedidos.
                                 </span>
                               </div>
                             </>
@@ -2267,8 +3908,9 @@ export default function App() {
                               <span>
                                 <b>Recojo en el local</b>
                                 <br />
-                                La dirección y el horario se confirmarán cuando el restaurante esté
-                                conectado. No acudas al local con este pedido de prueba.
+                                {supabase
+                                  ? "El restaurante confirmará el horario y las instrucciones de recojo."
+                                  : "La dirección y el horario se confirmarán cuando el restaurante esté conectado. No acudas al local con este pedido de prueba."}
                               </span>
                             </div>
                           )}
@@ -2316,11 +3958,16 @@ export default function App() {
                           <div className="demo-box">
                             <b>Pedido para Caja</b>
                             <p>
-                              Al finalizar, el pedido aparecerá en el panel de Caja. Esta demo no
-                              procesa pagos.
+                              El método elegido solo informa cómo pagarás al recibir o recoger tu
+                              pedido. No se realizará un cobro en línea.
                             </p>
                           </div>
                         </>
+                      )}
+                      {checkoutError && (
+                        <p className="form-error" role="alert">
+                          {checkoutError}
+                        </p>
                       )}
                       <div className="form-actions">
                         {step > 1 && (
@@ -2332,9 +3979,13 @@ export default function App() {
                             Volver
                           </button>
                         )}
-                        <button className="primary" type="submit">
-                          {step === 3 ? "Finalizar pedido de prueba" : "Continuar"}
-                          <Icon name="arrow" size={17} />
+                        <button className="primary" type="submit" disabled={checkoutSubmitting}>
+                          {checkoutSubmitting
+                            ? "Registrando pedido..."
+                            : step === 3
+                              ? "Confirmar pedido"
+                              : "Continuar"}
+                          {!checkoutSubmitting && <Icon name="arrow" size={17} />}
                         </button>
                       </div>
                     </form>
@@ -2348,20 +3999,35 @@ export default function App() {
                     <h2>
                       Tu antojo está listo
                       <br />
-                      para la vida real.
+                      para disfrutar.
                     </h2>
                     <p>
-                      {details.name}, tu pedido se envió a Caja por{" "}
-                      <b>{money(subtotal + shipping)}</b>, con pago en {payment}.
+                      {details.name}, tu pedido{lastOrderId ? ` #${lastOrderId}` : ""} está{" "}
+                      {supabase ? "registrado" : "enviado a Caja"} por{" "}
+                      <b>
+                        {supabase
+                          ? lastOrderTotal === null
+                            ? "total pendiente de consulta"
+                            : money(lastOrderTotal)
+                          : money(subtotal + shipping)}
+                      </b>
+                      , con pago en {payment}.
                     </p>
+                    {checkoutError && (
+                      <p className="form-error" role="status">
+                        {checkoutError}
+                      </p>
+                    )}
                     <div className="demo-box">
-                      El personal de Caja ya puede aceptar y gestionar este pedido. No se ha
-                      realizado ningún cobro; los datos son temporales en esta demostración.
+                      {supabase
+                        ? "El restaurante revisará tu pedido y actualizará su estado. El pago se realiza presencialmente."
+                        : "El pedido solo se guardó en esta demostración local; no se envió al restaurante ni se realizó un cobro."}
                     </div>
                     <button
                       className="primary"
                       onClick={() => {
                         setCart({});
+                        setCustomerCoordinates(null);
                         setModal(null);
                       }}
                     >
@@ -2376,8 +4042,8 @@ export default function App() {
                 <span className="eyebrow">GESTIÓN DE ACCESOS</span>
                 <h2>Panel de gerente</h2>
                 <p className="modal-description">
-                  Invita cuentas nuevas de Caja o administrador, o asigna uno de esos roles a una
-                  cuenta existente usando su correo.
+                  Invita personal de Caja, Administración o Reparto, o asigna uno de esos roles a
+                  una cuenta existente usando su correo.
                 </p>
                 <section className="manager-account-section" aria-labelledby="manager-accounts-title">
                   <div className="manager-account-heading">
@@ -2407,11 +4073,13 @@ export default function App() {
                         value={staffRole}
                         onChange={(event) => {
                           if (event.currentTarget.value === "admin") setStaffRole("admin");
+                          else if (event.currentTarget.value === "delivery") setStaffRole("delivery");
                           else setStaffRole("cashier");
                         }}
                       >
                         <option value="cashier">Caja</option>
                         <option value="admin">Administrador</option>
+                        <option value="delivery">Repartidor</option>
                       </select>
                     </label>
                     <button className="primary" type="submit" disabled={staffSubmitting}>
@@ -2432,7 +4100,7 @@ export default function App() {
                   <div className="manager-account-heading manager-account-list-heading">
                     <div>
                       <h3>Cuentas de personal</h3>
-                      <p>Solo se muestran las cuentas de Caja y Administrador.</p>
+                      <p>Se muestran las cuentas de Caja, Administrador y Repartidor.</p>
                     </div>
                     <button
                       className="secondary"
@@ -2447,7 +4115,7 @@ export default function App() {
                     <p className="manager-account-empty">Cargando cuentas...</p>
                   ) : staffAccounts.length === 0 ? (
                     <p className="manager-account-empty">
-                      Aún no hay cuentas de Caja o Administrador asignadas.
+                      Aún no hay cuentas de personal asignadas.
                     </p>
                   ) : (
                     <div className="manager-account-list">
@@ -2465,7 +4133,11 @@ export default function App() {
                             </small>
                           </div>
                           <span className="manager-role-badge">
-                            {account.role === "cashier" ? "Caja" : "Administrador"}
+                            {account.role === "cashier"
+                              ? "Caja"
+                              : account.role === "delivery"
+                                ? "Repartidor"
+                                : "Administrador"}
                           </span>
                         </article>
                       ))}
@@ -2476,11 +4148,16 @@ export default function App() {
             )}
             {user.role === "admin" && (
               <>
-                <span className="eyebrow">PANEL DE ADMINISTRADOR · DEMO</span>
+                <span className="eyebrow">PANEL DE ADMINISTRADOR</span>
                 <h2>Administra tu carta.</h2>
                 <p className="modal-description">
-                  Gestiona la carta. Los cambios son temporales.
+                  Gestiona los productos y su disponibilidad.
                 </p>
+                {catalogError && (
+                  <p className="form-error" role="alert">
+                    {catalogError}
+                  </p>
+                )}
                 <div className="admin-grid">
                   <div>
                     <h3>{editing ? "Editar producto" : "Agregar producto"}</h3>
@@ -2528,6 +4205,17 @@ export default function App() {
                           </select>
                         </label>
                       </div>
+                      <label>
+                        Stock disponible <span className="optional">(opcional)</span>
+                        <input
+                          name="stock_quantity"
+                          type="number"
+                          min="0"
+                          step="1"
+                          defaultValue={editing?.stockQuantity ?? ""}
+                          placeholder="Vacío = sin control de stock"
+                        />
+                      </label>
                       <label>
                         Imagen del producto
                         <input
@@ -2600,6 +4288,11 @@ export default function App() {
                           <div>
                             <b>{p.name}</b>
                             <span>{money(p.price)}</span>
+                            <small>
+                              {p.stockQuantity === null || p.stockQuantity === undefined
+                                ? "Stock sin control"
+                                : `${p.stockQuantity} disponibles`}
+                            </small>
                           </div>
                           <button
                             onClick={() => {
@@ -2612,21 +4305,7 @@ export default function App() {
                             <Icon name="edit" size={17} />
                           </button>
                           <button
-                            onClick={() => {
-                              if (window.confirm(`¿Eliminar ${p.name} de esta demostración?`)) {
-                                setProducts((ps) => ps.filter((x) => x.id !== p.id));
-                                setCart((c) => {
-                                  const next = { ...c };
-                                  delete next[p.id];
-                                  return next;
-                                });
-                                if (editing?.id === p.id) {
-                                  setEditing(null);
-                                  setImagePreview(null);
-                                  setImageError("");
-                                }
-                              }
-                            }}
+                            onClick={() => void deleteProduct(p)}
                             aria-label={`Eliminar ${p.name}`}
                           >
                             <Icon name="trash" size={17} />

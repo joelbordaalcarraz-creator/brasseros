@@ -1,5 +1,5 @@
 {
-  "description": "Pide pollo, broaster y parrillas a domicilio, explora precios y promociones, paga fácilmente y comparte tu ubicación para recibir tu pedido.",
+  "description": "Explora la carta de Brasseros, realiza pedidos y consulta su estado. Los pagos se coordinan presencialmente con el restaurante.",
   "robots": {
     "index": false
   },

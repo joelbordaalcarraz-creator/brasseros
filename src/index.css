@@ -135,6 +135,20 @@
   background: #bcbcbc;
   color: #000000;
 }
+.forgot-account-link {
+  align-self: center;
+  padding: 2px 6px;
+  border: 0;
+  background: transparent;
+  color: #000000;
+  font-size: 11px;
+  font-weight: 650;
+}
+.forgot-account-action {
+  color: #ffffff;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
 .login-panel .form-stack label {
   color: #000000;
 }
@@ -202,15 +216,12 @@
 }
 .google-auth-mark {
   justify-self: end;
-  display: grid;
-  place-items: center;
   width: 22px;
   height: 22px;
-  border: 1.5px solid #000000;
+  padding: 3px;
   border-radius: 50%;
-  color: #000000;
-  font-size: 13px;
-  font-weight: 800;
+  background-color: #e5e5e5;
+  object-fit: contain;
 }
 .google-auth-button:disabled {
   cursor: not-allowed;
@@ -865,6 +876,12 @@ h2 {
   line-height: 1.65;
   margin-bottom: 17px;
 }
+.product-stock {
+  color: #ffd1d4;
+  font-size: 9px;
+  margin-top: -10px;
+  margin-bottom: 8px;
+}
 .product-bottom {
   display: flex;
   align-items: center;
@@ -900,6 +917,11 @@ h2 {
   background: #ffffff;
   color: #b5121b;
   border-color: #ffffff;
+}
+.add-button:disabled,
+.card-quantity button:disabled {
+  cursor: not-allowed;
+  opacity: 0.5;
 }
 .order-card {
   background: #fefefe;
@@ -1731,7 +1753,7 @@ footer {
 }
 .cashier-board {
   display: grid;
-  grid-template-columns: repeat(5, minmax(220px, 1fr));
+  grid-template-columns: repeat(6, minmax(220px, 1fr));
   gap: 12px;
   margin-top: 16px;
   overflow-x: auto;
@@ -2859,4 +2881,49 @@ footer {
   .cash-close-table th {
     position: static;
   }
+}
+
+.google-map-location {
+  width: 100%;
+  margin: 10px 0;
+  overflow: hidden;
+  border: 1px solid #e6e6e6;
+  border-radius: 9px;
+  background: #f8f8f8;
+}
+.google-map-location iframe {
+  display: block;
+  width: 100%;
+  min-height: 210px;
+  border: 0;
+}
+.google-map-location a {
+  display: block;
+  padding: 18px;
+  color: #86101a;
+  font-weight: 650;
+  text-align: center;
+}
+.location-consent-note {
+  color: #686868;
+  font-size: 12px;
+  line-height: 1.5;
+}
+.courier-assignment {
+  display: grid;
+  gap: 8px;
+  width: 100%;
+}
+.courier-assignment label {
+  display: grid;
+  gap: 6px;
+}
+.courier-delivery-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr));
+  gap: 14px;
+  margin-top: 16px;
+}
+.courier-delivery-card {
+  min-width: 0;
 }
