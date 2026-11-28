@@ -322,6 +322,20 @@ type DatabaseDeliveryLocation = {
   longitude: number;
   recorded_at: string;
 };
+type DatabaseOrderDeliveryDetails = {
+  order_id: number;
+  delivery_address: string;
+  delivery_reference: string;
+  delivery_latitude: number | null;
+  delivery_longitude: number | null;
+};
+type CourierLinkOrder = {
+  order_code: string;
+  status: "riderRequested" | "onTheWay";
+  delivery_address: string;
+  delivery_reference: string;
+};
+type PreparedCourierDispatch = { code: string; url: string; message: string };
 type DatabaseOrder = {
   id: number;
   customer_id: string;
@@ -329,10 +343,6 @@ type DatabaseOrder = {
   customer_name: string;
   customer_phone: string;
   fulfillment: "delivery" | "pickup";
-  delivery_address: string;
-  delivery_reference: string;
-  delivery_latitude: number | null;
-  delivery_longitude: number | null;
   notes: string;
   payment: "yape" | "plin" | "visa" | "cash" | null;
   status: CashierOrderStatus;
@@ -415,7 +425,7 @@ function isCashierOrder(value: unknown): value is CashierOrder {
     (value.status === "new" ||
       value.status === "accepted" ||
       value.status === "riderRequested" ||
-    value.status === "readyForPickup" ||
+      value.status === "readyForPickup" ||
       value.status === "onTheWay" ||
       value.status === "delivered") &&
     (!("payment" in value) ||
@@ -486,6 +496,10 @@ function finiteNumber(value: unknown): number | null {
   return Number.isFinite(parsed) ? parsed : null;
 }
 
+function normalizePhone(value: string): string {
+  return value.replace(/\D/g, "").slice(0, 9);
+}
+
 function safeInteger(value: unknown): number | null {
   const parsed = finiteNumber(value);
   return parsed !== null && Number.isSafeInteger(parsed) ? parsed : null;
@@ -520,8 +534,7 @@ function mapDatabaseProduct(product: Record<string, unknown>): Product {
     image: String(product.image_url),
     ...(typeof product.tag === "string" ? { tag: product.tag } : {}),
     ...(oldPrice !== null ? { oldPrice } : {}),
-    stockQuantity:
-      product.stock_quantity === null ? null : Number(product.stock_quantity),
+    stockQuantity: product.stock_quantity === null ? null : Number(product.stock_quantity),
     isActive: Boolean(product.is_active),
     sortOrder: Number(product.sort_order),
   };
@@ -551,11 +564,6 @@ function isDatabaseOrder(value: unknown): value is DatabaseOrder {
     typeof order.customer_name === "string" &&
     typeof order.customer_phone === "string" &&
     (order.fulfillment === "delivery" || order.fulfillment === "pickup") &&
-    typeof order.delivery_address === "string" &&
-    typeof order.delivery_reference === "string" &&
-    (order.delivery_latitude === null) === (order.delivery_longitude === null) &&
-    (order.delivery_latitude === null || finiteNumber(order.delivery_latitude) !== null) &&
-    (order.delivery_longitude === null || finiteNumber(order.delivery_longitude) !== null) &&
     typeof order.notes === "string" &&
     payment &&
     status &&
@@ -571,6 +579,30 @@ function isDatabaseOrder(value: unknown): value is DatabaseOrder {
         safeInteger(item.quantity) !== null &&
         finiteNumber(item.unit_price) !== null,
     )
+  );
+}
+
+function isDatabaseOrderDeliveryDetails(value: unknown): value is DatabaseOrderDeliveryDetails {
+  if (typeof value !== "object" || value === null) return false;
+  const details = value as Record<string, unknown>;
+  return (
+    safeInteger(details.order_id) !== null &&
+    typeof details.delivery_address === "string" &&
+    typeof details.delivery_reference === "string" &&
+    (details.delivery_latitude === null) === (details.delivery_longitude === null) &&
+    (details.delivery_latitude === null || finiteNumber(details.delivery_latitude) !== null) &&
+    (details.delivery_longitude === null || finiteNumber(details.delivery_longitude) !== null)
+  );
+}
+
+function isCourierLinkOrder(value: unknown): value is CourierLinkOrder {
+  if (typeof value !== "object" || value === null) return false;
+  const order = value as Record<string, unknown>;
+  return (
+    typeof order.order_code === "string" &&
+    (order.status === "riderRequested" || order.status === "onTheWay") &&
+    typeof order.delivery_address === "string" &&
+    typeof order.delivery_reference === "string"
   );
 }
 
@@ -594,22 +626,13 @@ function mapDatabaseOrder(order: DatabaseOrder): CashierOrder {
     courierId: order.assigned_courier_id,
     customer: order.customer_name,
     phone: order.customer_phone,
-    address:
-      order.fulfillment === "pickup"
-        ? "Recojo en el local"
-        : [order.delivery_address, order.delivery_reference].filter(Boolean).join(" · "),
+    address: order.fulfillment === "pickup" ? "Recojo en el local" : "",
     summary: order.notes ? `${summary} · Nota: ${order.notes}` : summary,
     total: order.total,
     payment,
     status: order.status,
     fulfillment: order.fulfillment,
-    deliveryLocation:
-      order.delivery_latitude !== null && order.delivery_longitude !== null
-        ? {
-            latitude: order.delivery_latitude,
-            longitude: order.delivery_longitude,
-          }
-        : null,
+    deliveryLocation: null,
     notes: order.notes,
     createdAt: order.created_at,
     cashClosureId: order.cash_closure_id,
@@ -743,6 +766,26 @@ function getCurrentCoordinates(): Promise<Coordinates> {
   });
 }
 
+function getCourierTokenFromHash(): string | null {
+  const match = window.location.hash.match(/^#\/motorizado\/([0-9a-f]{64})$/);
+  return match?.[1] ?? null;
+}
+
+function createCourierToken(): string {
+  const bytes = new Uint8Array(32);
+  window.crypto.getRandomValues(bytes);
+  return Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
+async function hashCourierToken(token: string): Promise<string> {
+  if (!window.crypto.subtle) {
+    throw new Error("Este navegador no permite crear enlaces privados seguros.");
+  }
+  const data = new TextEncoder().encode(token);
+  const digest = await window.crypto.subtle.digest("SHA-256", data);
+  return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
 function CheckoutProgress({ activeStep }: { activeStep: number }) {
   const steps = ["Tu carrito", "Tus datos", "Entrega", "Pago"];
   return (
@@ -810,8 +853,8 @@ function LegalPage({ page }: { page: "terms" | "privacy" }) {
           {isTerms ? (
             <div className="legal-copy">
               <p>
-                Estos términos describen el uso de la aplicación Brasseros para consultar el
-                menú, crear una cuenta y preparar pedidos.
+                Estos términos describen el uso de la aplicación Brasseros para consultar el menú,
+                crear una cuenta y preparar pedidos.
               </p>
               <h3>Cuenta y acceso</h3>
               <p>
@@ -842,8 +885,8 @@ function LegalPage({ page }: { page: "terms" | "privacy" }) {
           ) : (
             <div className="legal-copy">
               <p>
-                Esta política explica qué información utiliza Brasseros al iniciar sesión y
-                navegar por esta versión de la aplicación.
+                Esta política explica qué información utiliza Brasseros al iniciar sesión y navegar
+                por esta versión de la aplicación.
               </p>
               <h3>Información de cuenta</h3>
               <p>
@@ -858,6 +901,14 @@ function LegalPage({ page }: { page: "terms" | "privacy" }) {
                   ? "Los datos del perfil y los pedidos se guardan en la base de datos del negocio y se asocian a tu cuenta. El personal autorizado puede consultar la información necesaria para preparar y entregar el pedido."
                   : "Los datos del perfil que ingresas, como teléfono, dirección y referencia, y los pedidos de demostración se guardan localmente en este navegador y no se comparten entre dispositivos."}
               </p>
+              <h3>Dirección y entrega</h3>
+              <p>
+                La dirección de cada pedido se protege por separado. En pedidos conectados a
+                Supabase pueden consultarla el cliente dueño del pedido y quien tenga el enlace
+                privado del motorizado; Caja y Administración no reciben esa dirección en su panel.
+                Cualquier persona a quien se reenvíe el enlace podrá usarlo hasta que el pedido se
+                marque como entregado.
+              </p>
               <h3>Ubicación GPS</h3>
               <p>
                 Si eliges compartir tu ubicación, el punto GPS se adjunta al pedido para facilitar
@@ -870,8 +921,8 @@ function LegalPage({ page }: { page: "terms" | "privacy" }) {
               <p>
                 La información se utiliza para permitir el acceso y mostrar las funciones de la
                 aplicación. Supabase presta el servicio de autenticación y almacenamiento; Google
-                interviene cuando eliges iniciar sesión con Google o mostrar una ubicación en
-                Maps. No ingreses números completos de tarjeta: esta versión no procesa pagos.
+                interviene cuando eliges iniciar sesión con Google o mostrar una ubicación en Maps.
+                No ingreses números completos de tarjeta: esta versión no procesa pagos.
               </p>
               <h3>Control de tus datos</h3>
               <p>
@@ -902,10 +953,157 @@ function LegalPage({ page }: { page: "terms" | "privacy" }) {
   );
 }
 
-export default function App() {
-  const [products, setProducts] = useState<Product[]>(
-    isSupabaseConfigured ? [] : initialProducts,
+function ExternalCourierDeliveryPage({ token }: { token: string }) {
+  const [order, setOrder] = useState<CourierLinkOrder | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [updating, setUpdating] = useState(false);
+  const [completed, setCompleted] = useState(false);
+  const [error, setError] = useState("");
+
+  useEffect(() => {
+    let active = true;
+
+    async function loadDelivery() {
+      if (!supabase) {
+        setError("El servicio de pedidos no está disponible en este momento.");
+        setLoading(false);
+        return;
+      }
+
+      try {
+        const tokenHash = await hashCourierToken(token);
+        const { data, error: requestError } = await supabase.rpc("courier_get_delivery_by_token", {
+          p_token_hash: tokenHash,
+        });
+        if (!active) return;
+        if (requestError) {
+          setError(`No se pudo consultar el pedido: ${requestError.message}`);
+          return;
+        }
+
+        const row = Array.isArray(data) ? data[0] : null;
+        if (!isCourierLinkOrder(row)) {
+          setError("Este enlace ya no está disponible o el pedido finalizó.");
+          return;
+        }
+        setOrder(row);
+      } catch (requestError) {
+        const message = requestError instanceof Error ? requestError.message : String(requestError);
+        if (active) setError(`No se pudo abrir el pedido: ${message}`);
+      } finally {
+        if (active) setLoading(false);
+      }
+    }
+
+    void loadDelivery();
+    return () => {
+      active = false;
+    };
+  }, [token]);
+
+  async function updateDeliveryStatus() {
+    if (!supabase || !order || updating) return;
+    setUpdating(true);
+    setError("");
+
+    const nextStatus = order.status === "riderRequested" ? "onTheWay" : "delivered";
+    try {
+      const tokenHash = await hashCourierToken(token);
+      const { error: requestError } = await supabase.rpc("courier_update_delivery_status", {
+        p_token_hash: tokenHash,
+        p_status: nextStatus,
+      });
+      if (requestError) {
+        setError(`No se pudo actualizar el pedido: ${requestError.message}`);
+        return;
+      }
+
+      if (nextStatus === "delivered") {
+        setCompleted(true);
+      } else {
+        setOrder({ ...order, status: nextStatus });
+      }
+    } catch (requestError) {
+      const message = requestError instanceof Error ? requestError.message : String(requestError);
+      setError(`No se pudo actualizar el pedido: ${message}`);
+    } finally {
+      setUpdating(false);
+    }
+  }
+
+  return (
+    <main className="courier-link-page">
+      <section className="courier-link-card" aria-labelledby="courier-link-title">
+        <span className="eyebrow">BRASSEROS · ENTREGA</span>
+        <h1 id="courier-link-title">Seguimiento del pedido</h1>
+        {loading ? (
+          <p role="status">Cargando los datos de entrega...</p>
+        ) : completed ? (
+          <div className="courier-link-complete" role="status">
+            <Icon name="check" size={22} />
+            <div>
+              <b>Pedido entregado</b>
+              <p>Gracias. Este enlace privado ya fue cerrado.</p>
+            </div>
+          </div>
+        ) : order ? (
+          <>
+            <p className="courier-link-code">
+              Código del pedido <strong>{order.order_code}</strong>
+            </p>
+            <div className="courier-link-address">
+              <b>Dirección de entrega</b>
+              <p>{order.delivery_address}</p>
+              {order.delivery_reference && <small>Referencia: {order.delivery_reference}</small>}
+            </div>
+            <p className="courier-link-status" role="status">
+              Estado:{" "}
+              <strong>
+                {order.status === "riderRequested" ? "Pendiente de recoger" : "Pedido recogido"}
+              </strong>
+            </p>
+            {error && (
+              <p className="form-error" role="alert">
+                {error}
+              </p>
+            )}
+            <button
+              className="primary"
+              type="button"
+              onClick={() => void updateDeliveryStatus()}
+              disabled={updating}
+            >
+              {updating
+                ? "Actualizando..."
+                : order.status === "riderRequested"
+                  ? "Marcar pedido recogido"
+                  : "Marcar pedido entregado"}
+              {!updating && <Icon name="check" size={17} />}
+            </button>
+            <small className="courier-link-private-note">
+              Este enlace es privado y solo corresponde a este pedido. Dejará de funcionar al
+              marcarlo como entregado.
+            </small>
+          </>
+        ) : (
+          <>
+            {error && (
+              <p className="form-error" role="alert">
+                {error}
+              </p>
+            )}
+            <a className="secondary courier-link-home" href="/">
+              Ir a Brasseros
+            </a>
+          </>
+        )}
+      </section>
+    </main>
   );
+}
+
+export default function App() {
+  const [products, setProducts] = useState<Product[]>(isSupabaseConfigured ? [] : initialProducts);
   const [catalogLoading, setCatalogLoading] = useState(isSupabaseConfigured);
   const [catalogError, setCatalogError] = useState("");
   const [category, setCategory] = useState("Todos");
@@ -917,6 +1115,7 @@ export default function App() {
   const [authLoading, setAuthLoading] = useState(isSupabaseConfigured);
   const [googleLoginLoading, setGoogleLoginLoading] = useState(false);
   const [authPage, setAuthPage] = useState<AuthPage>(() => getAuthPageFromHash());
+  const [courierToken, setCourierToken] = useState<string | null>(() => getCourierTokenFromHash());
   const [authSubmitting, setAuthSubmitting] = useState(false);
   const [passwordRecoveryActive, setPasswordRecoveryActive] = useState(false);
   const [authMessage, setAuthMessage] = useState("");
@@ -933,9 +1132,7 @@ export default function App() {
       : loadCashierData(),
   );
   const [loadedCustomerProfile] = useState(() =>
-    isSupabaseConfigured
-      ? { details: emptyCustomerDetails, error: "" }
-      : loadCustomerProfile(),
+    isSupabaseConfigured ? { details: emptyCustomerDetails, error: "" } : loadCustomerProfile(),
   );
   const [cashierOrders, setCashierOrders] = useState(loadedCashierData.orders);
   const [closedOrderIds, setClosedOrderIds] = useState<Set<number>>(
@@ -949,6 +1146,11 @@ export default function App() {
   const [courierAccounts, setCourierAccounts] = useState<CourierAccount[]>([]);
   const [couriersLoading, setCouriersLoading] = useState(false);
   const [selectedCourierByOrder, setSelectedCourierByOrder] = useState<Record<number, string>>({});
+  const [preparedCourierDispatches, setPreparedCourierDispatches] = useState<
+    Record<number, PreparedCourierDispatch>
+  >({});
+  const [dispatchingOrderId, setDispatchingOrderId] = useState<number | null>(null);
+  const [dispatchError, setDispatchError] = useState("");
   const [customerCoordinates, setCustomerCoordinates] = useState<Coordinates | null>(null);
   const [customerLocationLoading, setCustomerLocationLoading] = useState(false);
   const [customerLocationError, setCustomerLocationError] = useState("");
@@ -980,7 +1182,7 @@ export default function App() {
   const quantity = Object.values(cart).reduce((a, b) => a + b, 0);
   const subtotal = items.reduce((s, p) => s + p.price * cart[p.id], 0);
   const shipping = delivery && quantity ? 5 : 0;
-  const customerPhone = details.phone.replace(/\D/g, "");
+  const customerPhone = normalizePhone(details.phone);
   const customerOrders = user?.authUserId
     ? cashierOrders.filter((order) => order.customerId === user.authUserId)
     : customerPhone
@@ -1014,6 +1216,7 @@ export default function App() {
   useEffect(() => {
     function syncAuthPage() {
       setAuthPage(getAuthPageFromHash());
+      setCourierToken(getCourierTokenFromHash());
       setLoginError("");
     }
 
@@ -1092,11 +1295,11 @@ export default function App() {
             ? "caja"
             : profile.role === "manager"
               ? "gerente"
-                : profile.role === "delivery"
-                  ? "delivery"
-              : profile.role === "customer"
-                ? "usuario"
-                : null;
+              : profile.role === "delivery"
+                ? "delivery"
+                : profile.role === "customer"
+                  ? "usuario"
+                  : null;
       if (!role) {
         setLoginError("Tu cuenta no tiene un rol habilitado en esta aplicación.");
         setAuthLoading(false);
@@ -1118,7 +1321,7 @@ export default function App() {
         name: profileName || metadataName || "Cliente",
         authUserId: authUser.id,
       });
-      navigateAuthPage("login");
+      if (!getCourierTokenFromHash()) navigateAuthPage("login");
       setLoginError("");
       setAuthLoading(false);
     }
@@ -1242,7 +1445,7 @@ export default function App() {
         const ordersQuery = client
           .from("orders")
           .select(
-            "id, customer_id, assigned_courier_id, customer_name, customer_phone, fulfillment, delivery_address, delivery_reference, delivery_latitude, delivery_longitude, notes, payment, status, total, cash_closure_id, created_at, order_items(product_name, quantity, unit_price)",
+            "id, customer_id, assigned_courier_id, customer_name, customer_phone, fulfillment, notes, payment, status, total, cash_closure_id, created_at, order_items(product_name, quantity, unit_price)",
           )
           .order("created_at", { ascending: false });
         const { data, error } =
@@ -1261,7 +1464,61 @@ export default function App() {
           return;
         }
 
-        const orders = data.map(mapDatabaseOrder);
+        let orders = data.map(mapDatabaseOrder);
+        const deliveryOrderIds = orders
+          .filter((order) => order.fulfillment === "delivery")
+          .map((order) => order.id);
+        if (
+          deliveryOrderIds.length &&
+          (activeUser.role === "usuario" || activeUser.role === "delivery")
+        ) {
+          const { data: privateDetails, error: detailsError } = await client
+            .from("order_delivery_details")
+            .select(
+              "order_id, delivery_address, delivery_reference, delivery_latitude, delivery_longitude",
+            )
+            .in("order_id", deliveryOrderIds);
+          if (!active) return;
+          if (detailsError) {
+            setOrderDataError(
+              `No se pudieron cargar los datos privados de entrega: ${detailsError.message}`,
+            );
+            return;
+          }
+          if (
+            !Array.isArray(privateDetails) ||
+            !privateDetails.every(isDatabaseOrderDeliveryDetails)
+          ) {
+            setOrderDataError("Supabase devolvió direcciones de entrega con un formato no válido.");
+            return;
+          }
+
+          const detailsByOrderId = new Map(
+            privateDetails.map((details) => [details.order_id, details]),
+          );
+          if (deliveryOrderIds.some((orderId) => !detailsByOrderId.has(orderId))) {
+            setOrderDataError("Faltan datos privados para uno de tus pedidos de delivery.");
+            return;
+          }
+          orders = orders.map((order) => {
+            const privateDelivery = detailsByOrderId.get(order.id);
+            if (!privateDelivery) return order;
+            return {
+              ...order,
+              address: [privateDelivery.delivery_address, privateDelivery.delivery_reference]
+                .filter(Boolean)
+                .join(" · "),
+              deliveryLocation:
+                privateDelivery.delivery_latitude !== null &&
+                privateDelivery.delivery_longitude !== null
+                  ? {
+                      latitude: privateDelivery.delivery_latitude,
+                      longitude: privateDelivery.delivery_longitude,
+                    }
+                  : null,
+            };
+          });
+        }
         setCashierOrders(orders);
         setClosedOrderIds(
           new Set(
@@ -1376,7 +1633,9 @@ export default function App() {
           .order("recorded_at", { ascending: false });
         if (!active) return;
         if (error) {
-          setDeliveryLocationError(`No se pudo cargar la ubicación del repartidor: ${error.message}`);
+          setDeliveryLocationError(
+            `No se pudo cargar la ubicación del repartidor: ${error.message}`,
+          );
         } else if (!Array.isArray(data) || !data.every(isDatabaseDeliveryLocation)) {
           setDeliveryLocationError("Supabase devolvió ubicaciones con un formato no válido.");
         } else {
@@ -1462,16 +1721,19 @@ export default function App() {
               p_latitude: coordinates.latitude,
               p_longitude: coordinates.longitude,
             })
-            .then(({ error }) => {
+            .then(
+              ({ error }) => {
               if (active && error) {
                 setCourierLocationError(`No se pudo compartir tu ubicación: ${error.message}`);
               }
-            }, (error: unknown) => {
+              },
+              (error: unknown) => {
               if (active) {
                 const message = error instanceof Error ? error.message : String(error);
                 setCourierLocationError(`No se pudo compartir tu ubicación: ${message}`);
               }
-            });
+              },
+            );
         },
         (error) => {
           if (active) {
@@ -1587,10 +1849,15 @@ export default function App() {
       ...details,
       name: details.name.trim(),
       surname: details.surname.trim(),
-      phone: details.phone.trim(),
+      phone: normalizePhone(details.phone),
       address: details.address.trim(),
       reference: details.reference.trim(),
     };
+    if (profile.phone.length !== 9) {
+      setProfileStorageError("El número de celular debe tener exactamente 9 dígitos.");
+      return;
+    }
+
     if (supabase && user?.authUserId) {
       try {
         const { error } = await supabase
@@ -1630,14 +1897,37 @@ export default function App() {
   }
   async function submitCheckout(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    setCheckoutError("");
     if (step < 3) {
+      if (step === 2 && delivery) {
+        if (!details.address.trim()) {
+          setCheckoutError("Ingresa la dirección completa de entrega.");
+          return;
+        }
+        if (!details.reference.trim()) {
+          setCheckoutError("Ingresa una referencia para encontrar la dirección.");
+          return;
+        }
+      }
       setStep(step + 1);
       return;
     }
 
-    setCheckoutError("");
+    const phone = normalizePhone(details.phone);
     if (!items.length) {
       setCheckoutError("Agrega al menos un producto antes de finalizar el pedido.");
+      return;
+    }
+    if (phone.length !== 9) {
+      setCheckoutError("El número de celular debe tener exactamente 9 dígitos.");
+      return;
+    }
+    if (delivery && !details.address.trim()) {
+      setCheckoutError("Ingresa la dirección completa de entrega.");
+      return;
+    }
+    if (delivery && !details.reference.trim()) {
+      setCheckoutError("Ingresa una referencia para encontrar la dirección.");
       return;
     }
     if (checkoutSubmitting) return;
@@ -1652,12 +1942,12 @@ export default function App() {
         const { data, error } = await supabase.rpc("place_order", {
           p_first_name: details.name.trim(),
           p_last_name: details.surname.trim(),
-          p_phone: details.phone.trim(),
+          p_phone: phone,
           p_fulfillment: delivery ? "delivery" : "pickup",
           p_delivery_address: delivery ? details.address.trim() : "",
           p_delivery_reference: delivery ? details.reference.trim() : "",
-          p_delivery_latitude: delivery ? customerCoordinates?.latitude ?? null : null,
-          p_delivery_longitude: delivery ? customerCoordinates?.longitude ?? null : null,
+          p_delivery_latitude: delivery ? (customerCoordinates?.latitude ?? null) : null,
+          p_delivery_longitude: delivery ? (customerCoordinates?.longitude ?? null) : null,
           p_notes: orderNote.trim(),
           p_payment:
             payment === "Yape"
@@ -1711,7 +2001,7 @@ export default function App() {
           ...details,
           name: details.name.trim(),
           surname: details.surname.trim(),
-          phone: details.phone.trim(),
+          phone,
           address: details.address.trim(),
           reference: details.reference.trim(),
         });
@@ -1722,13 +2012,11 @@ export default function App() {
           .join(", ");
         addCashierOrder({
           customer: `${details.name} ${details.surname}`.trim(),
-          phone: details.phone,
+          phone,
           address: delivery
             ? [details.address, details.reference].filter(Boolean).join(" · ")
             : "Recojo en el local",
-          summary: orderNote.trim()
-            ? `${orderedItems} · Nota: ${orderNote.trim()}`
-            : orderedItems,
+          summary: orderNote.trim() ? `${orderedItems} · Nota: ${orderNote.trim()}` : orderedItems,
           total: subtotal + shipping,
           payment,
           fulfillment: delivery ? "delivery" : "pickup",
@@ -1831,7 +2119,9 @@ export default function App() {
       if (error) {
         setLoginError(`No se pudo enviar el correo de recuperación: ${error.message}`);
       } else {
-        setAuthMessage("Si el correo está registrado, recibirás un enlace para recuperar tu cuenta.");
+        setAuthMessage(
+          "Si el correo está registrado, recibirás un enlace para recuperar tu cuenta.",
+        );
       }
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
@@ -2064,6 +2354,60 @@ export default function App() {
       setOrderDataError(`No se pudo asignar el repartidor: ${message}`);
     }
   }
+  async function requestExternalCourier(orderId: number) {
+    if (!supabase) {
+      setDispatchError("Conecta Supabase para generar un enlace privado para el motorizado.");
+      return;
+    }
+
+    const whatsappWindow = window.open("about:blank", "_blank");
+    setDispatchingOrderId(orderId);
+    setDispatchError("");
+    try {
+      const token = createCourierToken();
+      const tokenHash = await hashCourierToken(token);
+      const { data, error } = await supabase.rpc("staff_create_courier_delivery_link", {
+        p_order_id: orderId,
+        p_token_hash: tokenHash,
+      });
+      if (error) {
+        throw new Error(error.message);
+      }
+      if (typeof data !== "string" || !data) {
+        throw new Error("Supabase no devolvió el código del pedido.");
+      }
+
+      const url = new URL(window.location.href);
+      url.hash = `/motorizado/${token}`;
+      const message = [
+        "Hola, tienes un pedido de Brasseros para entregar.",
+        `Código del pedido: ${data}`,
+        `Consulta la dirección y actualiza la entrega aquí: ${url.toString()}`,
+        "Este enlace es privado para este pedido y dejará de funcionar cuando marques la entrega.",
+      ].join("\n");
+      setPreparedCourierDispatches((current) => ({
+        ...current,
+        [orderId]: { code: data, url: url.toString(), message },
+      }));
+      setOrderRefreshVersion((version) => version + 1);
+      notify(`Enlace privado generado para el pedido ${data}.`);
+
+      if (whatsappWindow && !whatsappWindow.closed) {
+        whatsappWindow.opener = null;
+        whatsappWindow.location.replace(`https://wa.me/?text=${encodeURIComponent(message)}`);
+      } else {
+        setDispatchError(
+          "El navegador bloqueó la ventana de WhatsApp. Usa el botón para abrir el mensaje preparado.",
+        );
+      }
+    } catch (error) {
+      if (whatsappWindow && !whatsappWindow.closed) whatsappWindow.close();
+      const message = error instanceof Error ? error.message : String(error);
+      setDispatchError(`No se pudo solicitar el motorizado: ${message}`);
+    } finally {
+      setDispatchingOrderId(null);
+    }
+  }
   async function closeCash(printReceipt = false) {
     if (!deliveredOrders.length) {
       notify("No hay pedidos entregados pendientes de cierre.");
@@ -2114,10 +2458,7 @@ export default function App() {
     let uploadedImagePath: string | null = null;
     const stockText = String(data.get("stock_quantity") ?? "").trim();
     const stockQuantity = stockText === "" ? null : Number(stockText);
-    if (
-      stockQuantity !== null &&
-      (!Number.isInteger(stockQuantity) || stockQuantity < 0)
-    ) {
+    if (stockQuantity !== null && (!Number.isInteger(stockQuantity) || stockQuantity < 0)) {
       setImageError("El stock debe ser un número entero igual o mayor que cero.");
       return;
     }
@@ -2224,7 +2565,9 @@ export default function App() {
       setImagePreview(null);
       setImageError("");
       form.reset();
-      notify(supabase ? "Producto guardado en la carta." : "Producto guardado en esta demostración.");
+      notify(
+        supabase ? "Producto guardado en la carta." : "Producto guardado en esta demostración.",
+      );
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       setImageError(`No se pudo guardar el producto: ${message}`);
@@ -2248,14 +2591,14 @@ export default function App() {
         const storageMarker = "/storage/v1/object/public/product-images/";
         const markerIndex = product.image.indexOf(storageMarker);
         if (markerIndex >= 0) {
-          const imagePath = product.image
-            .slice(markerIndex + storageMarker.length)
-            .split("?")[0];
+          const imagePath = product.image.slice(markerIndex + storageMarker.length).split("?")[0];
           const { error: imageError } = await supabase.storage
             .from("product-images")
             .remove([imagePath]);
           if (imageError) {
-            setCatalogError(`Producto eliminado, pero no se pudo eliminar su imagen: ${imageError.message}`);
+            setCatalogError(
+              `Producto eliminado, pero no se pudo eliminar su imagen: ${imageError.message}`,
+            );
           }
         }
       } catch (error) {
@@ -2275,7 +2618,9 @@ export default function App() {
       setImagePreview(null);
       setImageError("");
     }
-    notify(supabase ? "Producto eliminado de la carta." : "Producto eliminado de esta demostración.");
+    notify(
+      supabase ? "Producto eliminado de la carta." : "Producto eliminado de esta demostración.",
+    );
   }
   const cartContent = (
     <>
@@ -2374,6 +2719,10 @@ export default function App() {
       </div>
     </>
   );
+
+  if (courierToken) {
+    return <ExternalCourierDeliveryPage token={courierToken} />;
+  }
 
   if (!user && authLoading) {
     return (
@@ -2587,11 +2936,7 @@ export default function App() {
                     </p>
                   )}
                   <button className="primary" type="submit" disabled={authSubmitting}>
-                    {authSubmitting
-                      ? "Un momento..."
-                      : isSignupPage
-                        ? "Crear cuenta"
-                        : "Ingresar"}
+                    {authSubmitting ? "Un momento..." : isSignupPage ? "Crear cuenta" : "Ingresar"}
                     {!authSubmitting && <Icon name="arrow" size={17} />}
                   </button>
                   {!isSignupPage && (
@@ -2712,8 +3057,7 @@ export default function App() {
   }
 
   const hasManagementLayout = user.role === "admin" || user.role === "gerente";
-  const showManagementPanel =
-    hasManagementLayout && !(user.role === "admin" && adminOrdersOpen);
+  const showManagementPanel = hasManagementLayout && !(user.role === "admin" && adminOrdersOpen);
 
   return (
     <div
@@ -2746,10 +3090,7 @@ export default function App() {
             </span>
           </a>
           <div className="header-actions">
-            <button
-              className="customer-logout"
-              onClick={() => void logout()}
-            >
+                <button className="customer-logout" onClick={() => void logout()}>
               Salir <Icon name="arrow" size={15} />
             </button>
           </div>
@@ -2933,7 +3274,6 @@ export default function App() {
             </div>
           </div>
         </section>
-
       </main>
       <footer>
         <div className="footer-inner">
@@ -2962,19 +3302,11 @@ export default function App() {
             <Icon name="home" size={20} />
             <span>Inicio</span>
           </button>
-          <button
-            className="mobile-nav-button"
-            type="button"
-            onClick={() => setModal("orders")}
-          >
+          <button className="mobile-nav-button" type="button" onClick={() => setModal("orders")}>
             <Icon name="clock" size={20} />
             <span>Pedidos</span>
           </button>
-          <button
-            className="mobile-nav-button"
-            type="button"
-            onClick={() => setModal("profile")}
-          >
+          <button className="mobile-nav-button" type="button" onClick={() => setModal("profile")}>
             <Icon name="user" size={20} />
             <span>Perfil</span>
           </button>
@@ -3036,10 +3368,7 @@ export default function App() {
               )}
             </div>
             <section className="cash-close-card" aria-label="Cierre de caja">
-              <button
-                className="primary"
-                onClick={() => setCashCloseModalOpen(true)}
-              >
+              <button className="primary" onClick={() => setCashCloseModalOpen(true)}>
                 Cierre de caja <Icon name="arrow" size={17} />
               </button>
             </section>
@@ -3103,10 +3432,6 @@ export default function App() {
                                     <dd>{order.phone}</dd>
                                   </div>
                                   <div>
-                                    <dt>Dirección</dt>
-                                    <dd>{order.address}</dd>
-                                  </div>
-                                  <div>
                                     <dt>Pedido</dt>
                                     <dd>{order.summary}</dd>
                                   </div>
@@ -3125,12 +3450,6 @@ export default function App() {
                                     </div>
                                   )}
                                 </dl>
-                                {order.deliveryLocation && (
-                                  <GoogleMapLocation
-                                    origin={order.deliveryLocation}
-                                    title={`Destino del pedido ${order.id}`}
-                                  />
-                                )}
                                 {order.status === "new" && (
                                   <button
                                     className="primary cashier-order-action"
@@ -3139,13 +3458,11 @@ export default function App() {
                                     Aceptar pedido <Icon name="check" size={17} />
                                   </button>
                                 )}
-                                {order.status === "accepted" && (
-                                  order.fulfillment === "pickup" ? (
+                                {order.status === "accepted" &&
+                                  (order.fulfillment === "pickup" ? (
                                     <button
                                       className="primary cashier-order-action"
-                                      onClick={() =>
-                                        updateCashierOrder(order.id, "readyForPickup")
-                                      }
+                                      onClick={() => updateCashierOrder(order.id, "readyForPickup")}
                                     >
                                       Marcar listo para recoger <Icon name="check" size={17} />
                                     </button>
@@ -3181,9 +3498,7 @@ export default function App() {
                                             className="primary cashier-order-action"
                                             type="button"
                                             disabled={!selectedCourierByOrder[order.id]}
-                                            onClick={() =>
-                                              void assignDeliveryCourier(order.id)
-                                            }
+                                            onClick={() => void assignDeliveryCourier(order.id)}
                                           >
                                             Asignar repartidor
                                           </button>
@@ -3191,30 +3506,28 @@ export default function App() {
                                       ) : (
                                         <p>
                                           Aún no hay repartidores. El gerente puede invitarlos desde
-                                          su panel.
+                                          su panel, o puedes pedir un motorizado externo con un
+                                          enlace privado.
                                         </p>
                                       )}
-                                      <a
-                                        className="secondary cashier-whatsapp"
-                                        href={`https://wa.me/?text=${encodeURIComponent(
-                                          `Hola, solicito un motorizado para el pedido #${String(order.id).slice(-6)}. Cliente: ${order.customer}. Teléfono: ${order.phone}. Dirección: ${order.address}. Pedido: ${order.summary}. Pago: ${order.payment || "No especificado"}. Total: ${money(order.total)}.`,
-                                        )}`}
-                                        target="_blank"
-                                        rel="noopener noreferrer"
-                                      >
-                                        Solicitar motorizado por WhatsApp
-                                      </a>
                                       <button
                                         className="primary cashier-order-action"
-                                        onClick={() =>
-                                          updateCashierOrder(order.id, "riderRequested")
-                                        }
+                                        type="button"
+                                        disabled={dispatchingOrderId === order.id}
+                                        onClick={() => void requestExternalCourier(order.id)}
                                       >
-                                        Marcar motorizado solicitado
+                                        {dispatchingOrderId === order.id
+                                          ? "Generando enlace..."
+                                          : "Solicitar motorizado por WhatsApp"}
+                                        <Icon name="bike" size={17} />
                                       </button>
+                                      {dispatchError && (
+                                        <p className="form-error" role="alert">
+                                          {dispatchError}
+                                        </p>
+                                      )}
                                     </div>
-                                  )
-                                )}
+                                  ))}
                                 {order.status === "readyForPickup" && (
                                   <button
                                     className="primary cashier-order-action"
@@ -3223,22 +3536,47 @@ export default function App() {
                                     Marcar pedido recogido <Icon name="check" size={17} />
                                   </button>
                                 )}
-                                {order.status === "riderRequested" && (
-                                  <button
-                                    className="primary cashier-order-action"
-                                    onClick={() => updateCashierOrder(order.id, "onTheWay")}
-                                  >
-                                    Marcar pedido en camino <Icon name="bike" size={17} />
-                                  </button>
-                                )}
-                                {order.status === "onTheWay" && (
-                                  <button
-                                    className="primary cashier-order-action"
-                                    onClick={() => updateCashierOrder(order.id, "delivered")}
-                                  >
-                                    Marcar pedido entregado <Icon name="check" size={17} />
-                                  </button>
-                                )}
+                                {order.fulfillment === "delivery" &&
+                                  (order.status === "riderRequested" ||
+                                    order.status === "onTheWay") && (
+                                    <div className="courier-dispatch-ready">
+                                      {dispatchError && (
+                                        <p className="form-error" role="alert">
+                                          {dispatchError}
+                                        </p>
+                                      )}
+                                      {preparedCourierDispatches[order.id] && (
+                                        <>
+                                          <p>
+                                            Código del pedido:{" "}
+                                            <strong>
+                                              {preparedCourierDispatches[order.id].code}
+                                            </strong>
+                                          </p>
+                                          <a
+                                            className="secondary cashier-whatsapp"
+                                            href={`https://wa.me/?text=${encodeURIComponent(
+                                              preparedCourierDispatches[order.id].message,
+                                            )}`}
+                                            target="_blank"
+                                            rel="noopener noreferrer"
+                                          >
+                                            Abrir mensaje de WhatsApp
+                                          </a>
+                                        </>
+                                      )}
+                                      <button
+                                        className="secondary cashier-whatsapp"
+                                        type="button"
+                                        disabled={dispatchingOrderId === order.id}
+                                        onClick={() => void requestExternalCourier(order.id)}
+                                      >
+                                        {preparedCourierDispatches[order.id]
+                                          ? "Generar nuevo enlace"
+                                          : "Generar enlace privado del motorizado"}
+                                      </button>
+                                    </div>
+                                  )}
                                 {order.status === "delivered" && (
                                   <p className="cashier-close-note">
                                     {closedOrderIds.has(order.id)
@@ -3340,10 +3678,7 @@ export default function App() {
                   </div>
                 </div>
                 <div className="cash-close-actions">
-                  <button
-                    className="secondary"
-                    onClick={() => setCashCloseModalOpen(false)}
-                  >
+                  <button className="secondary" onClick={() => setCashCloseModalOpen(false)}>
                     Volver
                   </button>
                   <button
@@ -3518,10 +3853,7 @@ export default function App() {
                   Gestionar pedidos
                 </button>
               )}
-              <button
-                className="text-button"
-                onClick={() => void logout()}
-              >
+              <button className="text-button" onClick={() => void logout()}>
                 Cerrar sesión <Icon name="arrow" size={16} />
               </button>
             </header>
@@ -3580,9 +3912,7 @@ export default function App() {
                       <input
                         required
                         value={details.name}
-                        onChange={(event) =>
-                          setDetails({ ...details, name: event.target.value })
-                        }
+                          onChange={(event) => setDetails({ ...details, name: event.target.value })}
                         placeholder="Tus nombres"
                         autoComplete="given-name"
                       />
@@ -3605,9 +3935,16 @@ export default function App() {
                     <input
                       required
                       type="tel"
-                      value={details.phone}
-                      onChange={(event) => setDetails({ ...details, phone: event.target.value })}
-                      placeholder="Ej. 987 654 321"
+                      inputMode="numeric"
+                      minLength={9}
+                      maxLength={9}
+                      pattern="[0-9]{9}"
+                      title="Ingresa exactamente 9 dígitos."
+                      value={normalizePhone(details.phone)}
+                      onChange={(event) =>
+                        setDetails({ ...details, phone: normalizePhone(event.target.value) })
+                      }
+                      placeholder="Ej. 987654321"
                       autoComplete="tel"
                     />
                   </label>
@@ -3617,11 +3954,7 @@ export default function App() {
                     </p>
                   )}
                   <div className="form-actions">
-                    <button
-                      type="button"
-                      className="secondary"
-                      onClick={() => setModal(null)}
-                    >
+                      <button type="button" className="secondary" onClick={() => setModal(null)}>
                       Cancelar
                     </button>
                     <button className="primary" type="submit">
@@ -3716,7 +4049,10 @@ export default function App() {
                                   aria-current={isCurrent ? "step" : undefined}
                                   key={trackingStep.status}
                                 >
-                                  <span className="customer-order-tracking-marker" aria-hidden="true">
+                                    <span
+                                      className="customer-order-tracking-marker"
+                                      aria-hidden="true"
+                                    >
                                     {isComplete ? <Icon name="check" size={11} /> : index + 1}
                                   </span>
                                   <span>{trackingStep.title}</span>
@@ -3804,9 +4140,16 @@ export default function App() {
                             <input
                               required
                               type="tel"
-                              value={details.phone}
-                              onChange={(e) => setDetails({ ...details, phone: e.target.value })}
-                              placeholder="Ej. 987 654 321"
+                              inputMode="numeric"
+                              minLength={9}
+                              maxLength={9}
+                              pattern="[0-9]{9}"
+                              title="Ingresa exactamente 9 dígitos."
+                              value={normalizePhone(details.phone)}
+                              onChange={(e) =>
+                                setDetails({ ...details, phone: normalizePhone(e.target.value) })
+                              }
+                              placeholder="Ej. 987654321"
                               autoComplete="tel"
                             />
                           </label>
@@ -3841,6 +4184,7 @@ export default function App() {
                                 Referencia
                                 <input
                                   value={details.reference}
+                                  required
                                   onChange={(e) =>
                                     setDetails({ ...details, reference: e.target.value })
                                   }
@@ -3897,8 +4241,8 @@ export default function App() {
                                 <span>
                                   <b>Seguimiento del pedido</b>
                                   <br />
-                                  Consulta el estado y, cuando el repartidor comparta su recorrido,
-                                  su ubicación en Mis pedidos.
+                                    Consulta el estado y, cuando el repartidor comparta su
+                                    recorrido, su ubicación en Mis pedidos.
                                 </span>
                               </div>
                             </>
@@ -4045,7 +4389,10 @@ export default function App() {
                   Invita personal de Caja, Administración o Reparto, o asigna uno de esos roles a
                   una cuenta existente usando su correo.
                 </p>
-                <section className="manager-account-section" aria-labelledby="manager-accounts-title">
+                  <section
+                    className="manager-account-section"
+                    aria-labelledby="manager-accounts-title"
+                  >
                   <div className="manager-account-heading">
                     <div>
                       <h3 id="manager-accounts-title">Crear o asignar acceso</h3>
@@ -4073,7 +4420,8 @@ export default function App() {
                         value={staffRole}
                         onChange={(event) => {
                           if (event.currentTarget.value === "admin") setStaffRole("admin");
-                          else if (event.currentTarget.value === "delivery") setStaffRole("delivery");
+                            else if (event.currentTarget.value === "delivery")
+                              setStaffRole("delivery");
                           else setStaffRole("cashier");
                         }}
                       >
@@ -4123,8 +4471,9 @@ export default function App() {
                         <article className="manager-account-row" key={account.id}>
                           <div className="manager-account-identity">
                             <strong>
-                              {[account.first_name, account.last_name].filter(Boolean).join(" ") ||
-                                "Sin nombre"}
+                                {[account.first_name, account.last_name]
+                                  .filter(Boolean)
+                                  .join(" ") || "Sin nombre"}
                             </strong>
                             <span>{account.email || "Cuenta de Google"}</span>
                             <small>
@@ -4150,9 +4499,7 @@ export default function App() {
               <>
                 <span className="eyebrow">PANEL DE ADMINISTRADOR</span>
                 <h2>Administra tu carta.</h2>
-                <p className="modal-description">
-                  Gestiona los productos y su disponibilidad.
-                </p>
+                  <p className="modal-description">Gestiona los productos y su disponibilidad.</p>
                 {catalogError && (
                   <p className="form-error" role="alert">
                     {catalogError}
@@ -4161,7 +4508,11 @@ export default function App() {
                 <div className="admin-grid">
                   <div>
                     <h3>{editing ? "Editar producto" : "Agregar producto"}</h3>
-                    <form key={editing?.id || "new"} onSubmit={saveProduct} className="form-stack">
+                      <form
+                        key={editing?.id || "new"}
+                        onSubmit={saveProduct}
+                        className="form-stack"
+                      >
                       <label>
                         Nombre
                         <input

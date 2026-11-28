@@ -74,9 +74,7 @@
   justify-content: center;
   gap: 18px;
   padding: 32px;
-  background:
-    radial-gradient(ellipse at 12% 85%, #b5121b66 0, transparent 38%),
-    #101010;
+  background: radial-gradient(ellipse at 12% 85%, #b5121b66 0, transparent 38%), #101010;
 }
 .login-shell {
   width: min(540px, 100%);
@@ -469,9 +467,7 @@ nav a.active:after {
 .app-with-floating-cart {
   min-height: 100vh;
   padding-bottom: 94px;
-  background:
-    radial-gradient(ellipse at 10% 10%, #b5121b24 0, transparent 40%),
-    #111111;
+  background: radial-gradient(ellipse at 10% 10%, #b5121b24 0, transparent 40%), #111111;
   color: #f5f5f5;
 }
 .floating-cart {
@@ -1470,9 +1466,7 @@ footer {
 .manager-session {
   min-height: 100vh;
   padding: 0 24px 44px;
-  background:
-    radial-gradient(ellipse at 90% 8%, #b5121b26 0, transparent 35%),
-    #101010;
+  background: radial-gradient(ellipse at 90% 8%, #b5121b26 0, transparent 35%), #101010;
   color: #f5f5f5;
 }
 .admin-page-header {
@@ -1601,9 +1595,7 @@ footer {
 .cashier-session {
   min-height: 100vh;
   padding: 0 24px 48px;
-  background:
-    radial-gradient(ellipse at 90% 8%, #b5121b26 0, transparent 35%),
-    #101010;
+  background: radial-gradient(ellipse at 90% 8%, #b5121b26 0, transparent 35%), #101010;
   color: #f5f5f5;
 }
 .cashier-page-header {
@@ -2908,6 +2900,82 @@ footer {
   color: #686868;
   font-size: 12px;
   line-height: 1.5;
+}
+.courier-dispatch-ready {
+  display: grid;
+  gap: 8px;
+  width: 100%;
+  padding: 12px;
+  border-radius: 8px;
+  background: #f5f5f5;
+}
+.courier-link-page {
+  min-height: 100vh;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+  background: #101010;
+}
+.courier-link-card {
+  width: min(520px, 100%);
+  display: grid;
+  gap: 16px;
+  padding: clamp(24px, 5vw, 40px);
+  border: 1px solid #e4e4e4;
+  border-radius: 16px;
+  background: #ffffff;
+  color: #252525;
+  box-shadow: 0 24px 70px #00000066;
+}
+.courier-link-card .eyebrow {
+  color: #b5121b;
+}
+.courier-link-card h1 {
+  font-size: clamp(24px, 5vw, 32px);
+}
+.courier-link-card > .primary {
+  width: 100%;
+}
+.courier-link-code {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px;
+  border-radius: 8px;
+  background: #f5f5f5;
+}
+.courier-link-address {
+  display: grid;
+  gap: 8px;
+  padding: 16px;
+  border: 1px solid #e4e4e4;
+  border-radius: 10px;
+}
+.courier-link-address p {
+  line-height: 1.5;
+}
+.courier-link-address small,
+.courier-link-private-note {
+  color: #686868;
+  line-height: 1.5;
+}
+.courier-link-status {
+  padding: 10px 0;
+}
+.courier-link-complete {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 14px;
+  border-radius: 8px;
+  background: #eaf5ec;
+  color: #164b24;
+}
+.courier-link-complete p {
+  margin-top: 4px;
+}
+.courier-link-home {
+  justify-content: center;
 }
 .courier-assignment {
   display: grid;
