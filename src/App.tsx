@@ -147,20 +147,25 @@ type Product = {
   isActive?: boolean;
   sortOrder?: number;
 };
-const chicken = "/images/pollo-brasa.png";
+const chicken = "/images/pollo-brasa.webp";
 const productImageByCategory: Record<string, string> = {
   "Pollos a la brasa": chicken,
   Combos: chicken,
-  Broaster: "/images/broaster.jpg",
-  Parrillas: "/images/parrilla.jpg",
-  Complementos: "/images/papas.jpg",
-  Bebidas: "/images/chicha.jpg",
+  Broaster: "/images/broaster.webp",
+  Parrillas: "/images/parrilla.webp",
+  Complementos: "/images/papas.webp",
+  Bebidas: "/images/chicha.webp",
 };
 const defaultRemoteProductImages = new Map([
-  ["photo-1562967914-608f82629710", "/images/broaster.jpg"],
-  ["photo-1546833999-b9f581a1996d", "/images/parrilla.jpg"],
-  ["photo-1573080496219-bb080dd4f877", "/images/papas.jpg"],
-  ["photo-1513558161293-cdaf765edfd7", "/images/chicha.jpg"],
+  ["photo-1562967914-608f82629710", "/images/broaster.webp"],
+  ["photo-1546833999-b9f581a1996d", "/images/parrilla.webp"],
+  ["photo-1573080496219-bb080dd4f877", "/images/papas.webp"],
+  ["photo-1513558161293-cdaf765edfd7", "/images/chicha.webp"],
+  ["/images/pollo-brasa.png", "/images/pollo-brasa.webp"],
+  ["/images/broaster.jpg", "/images/broaster.webp"],
+  ["/images/parrilla.jpg", "/images/parrilla.webp"],
+  ["/images/papas.jpg", "/images/papas.webp"],
+  ["/images/chicha.jpg", "/images/chicha.webp"],
 ]);
 function productImageFallback(product: Pick<Product, "category">): string {
   return productImageByCategory[product.category] ?? chicken;
@@ -214,7 +219,7 @@ const initialProducts: Product[] = [
     description: "2 piezas de pollo supercrocante, papas fritas y nuestras cremas.",
     price: 19.9,
     category: "Broaster",
-    image: "/images/broaster.jpg",
+    image: "/images/broaster.webp",
   },
   {
     id: 4,
@@ -230,7 +235,7 @@ const initialProducts: Product[] = [
     description: "Jugoso corte de res, chorizo parrillero, papas y chimichurri artesanal.",
     price: 46.9,
     category: "Parrillas",
-    image: "/images/parrilla.jpg",
+    image: "/images/parrilla.webp",
     tag: "A la parrilla",
   },
   {
@@ -239,7 +244,7 @@ const initialProducts: Product[] = [
     description: "Una porción generosa de papas doradas, crocantes y recién hechas.",
     price: 12.9,
     category: "Complementos",
-    image: "/images/papas.jpg",
+    image: "/images/papas.webp",
   },
   {
     id: 7,
@@ -247,7 +252,7 @@ const initialProducts: Product[] = [
     description: "Refrescante chicha de maíz morado con piña y un toque de canela. 1 L.",
     price: 12,
     category: "Bebidas",
-    image: "/images/chicha.jpg",
+    image: "/images/chicha.webp",
   },
 ];
 const categories = [
@@ -3046,7 +3051,7 @@ export default function App() {
               disabled={!isSupabaseConfigured || googleLoginLoading}
               aria-label={isSignupPage ? "Registrarse con Google" : "Continuar con Google"}
             >
-              <img className="google-auth-mark" src="/logo/google.png" alt="" aria-hidden="true" />
+              <img className="google-auth-mark" src="/logo/google.webp" alt="" aria-hidden="true" />
               <span>
                 {googleLoginLoading
                   ? "Conectando con Google..."
@@ -4330,7 +4335,7 @@ export default function App() {
                                 />
                                 <img
                                   className="payment-method-logo"
-                                  src={`/pago/${method.toLowerCase()}.png`}
+                                  src={`/pago/${method.toLowerCase()}.webp`}
                                   alt=""
                                 />
                                 <span className="payment-method-label">{method}</span>
