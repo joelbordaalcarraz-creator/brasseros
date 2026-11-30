@@ -414,7 +414,23 @@ create trigger orders_set_updated_at
   before update on public.orders
   for each row execute function public.set_updated_at();
 
+drop function if exists public.place_order(
+  text,
+  text,
+  text,
+  public.order_fulfillment,
+  text,
+  text,
+  double precision,
+  double precision,
+  text,
+  public.payment_method,
+  jsonb
+);
+
 create or replace function public.place_order(
+  p_customer_id uuid,
+  p_delivery_distance_meters integer,
   p_first_name text,
   p_last_name text,
   p_phone text,
@@ -433,7 +449,7 @@ security definer
 set search_path = ''
 as $$
 declare
-  v_customer_id uuid := (select auth.uid());
+  v_customer_id uuid := p_customer_id;
   v_order_id bigint;
   v_item jsonb;
   v_product_id bigint;
@@ -444,8 +460,14 @@ declare
   v_subtotal numeric(10, 2) := 0;
   v_delivery_fee numeric(10, 2) := 0;
 begin
-  if v_customer_id is null
-    or not public.has_any_role(array['customer']::public.app_role[])
+  if (select auth.role()) is distinct from 'service_role'
+    or v_customer_id is null
+    or not exists (
+      select 1
+      from public.profiles
+      where id = v_customer_id
+        and role = 'customer'::public.app_role
+    )
   then
     raise exception 'Se requiere una cuenta de cliente para realizar un pedido.';
   end if;
@@ -480,6 +502,22 @@ begin
     raise exception 'Los pedidos para recoger no deben incluir coordenadas.';
   end if;
 
+  if p_fulfillment = 'delivery'
+    and (p_delivery_latitude is null or p_delivery_longitude is null)
+  then
+    raise exception 'Marca la ubicación de entrega para calcular el costo.';
+  end if;
+
+  if p_fulfillment = 'delivery'
+    and (p_delivery_distance_meters is null or p_delivery_distance_meters < 0)
+  then
+    raise exception 'No se pudo validar la distancia de entrega.';
+  end if;
+
+  if p_fulfillment = 'pickup' and p_delivery_distance_meters is not null then
+    raise exception 'Los pedidos para recoger no deben incluir distancia de delivery.';
+  end if;
+
   if jsonb_typeof(p_items) is distinct from 'array' then
     raise exception 'El pedido debe incluir una lista de productos.';
   end if;
@@ -500,7 +538,8 @@ begin
   where id = v_customer_id;
 
   if p_fulfillment = 'delivery' then
-    v_delivery_fee := 5;
+    v_delivery_fee :=
+      4 + greatest(1, pg_catalog.ceil(p_delivery_distance_meters::numeric / 1000));
   end if;
 
   insert into public.orders (
@@ -609,6 +648,8 @@ end;
 $$;
 
 revoke all on function public.place_order(
+  uuid,
+  integer,
   text,
   text,
   text,
@@ -620,8 +661,10 @@ revoke all on function public.place_order(
   text,
   public.payment_method,
   jsonb
-) from public;
+) from public, anon, authenticated;
 grant execute on function public.place_order(
+  uuid,
+  integer,
   text,
   text,
   text,
@@ -633,7 +676,7 @@ grant execute on function public.place_order(
   text,
   public.payment_method,
   jsonb
-) to authenticated;
+) to service_role;
 
 create or replace function public.update_order_status(
   p_order_id bigint,

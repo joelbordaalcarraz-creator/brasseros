@@ -26,8 +26,27 @@ La app usa el GPS del navegador para obtener coordenadas solo después de que el
 4. Ejecuta el `schema.sql` actualizado. El cliente puede adjuntar su ubicación al pedido; el gerente puede invitar el rol Repartidor; Caja o Administración asignan el pedido aceptado.
 5. El gerente invita al repartidor desde su panel. Caja o Administración asignan el pedido aceptado a esa cuenta. El repartidor inicia el GPS al comenzar y puede detenerlo cuando quiera; el cliente ve la ubicación actualizada cada 10 segundos.
 
-La geolocalización del navegador requiere HTTPS en producción y permiso explícito. Sin API key, el GPS sigue guardando coordenadas y se ofrece un enlace para abrirlas en Google Maps, pero no se muestra el mapa incrustado.
+La geolocalización del navegador requiere HTTPS en producción y permiso explícito. Sin la API key de Maps, el GPS sigue guardando coordenadas y se ofrece un enlace para abrirlas en Google Maps, pero no se muestra el mapa incrustado.
 Por privacidad, Supabase conserva solo la última ubicación del repartidor por pedido y la elimina cuando el pedido se marca como entregado o se reasigna.
+
+## Tarifa de delivery por distancia
+
+Los pedidos de delivery requieren que el cliente comparta su ubicación GPS. La función segura `customer-orders` consulta Google Routes desde el servidor usando como origen el local (`-13.158810620682432, -74.22369726780046`) y calcula la distancia de conducción por calles. La tarifa es S/ 5 hasta 1 km y aumenta S/ 1 por cada kilómetro iniciado adicional: por ejemplo, 1,01–2 km cuesta S/ 6. No hay un límite de distancia configurado. El recojo no necesita GPS ni cotización.
+
+1. En Google Cloud Console, activa la facturación y habilita **Routes API**. Crea una API key restringida a esa API; no uses la key pública de Maps del navegador.
+2. Guarda la key como secreto de Supabase y permite solo los orígenes reales de la app. Incluye el origen local si desarrollas desde esta máquina y los dominios de producción, sin rutas ni barras finales:
+
+   ```sh
+   supabase secrets set GOOGLE_ROUTES_API_KEY="tu-clave-de-routes" ALLOWED_ORIGINS="http://localhost:8443,https://tu-dominio.com"
+   ```
+
+3. Ejecuta el `schema.sql` actualizado en el SQL Editor de Supabase y despliega la función:
+
+   ```sh
+   supabase functions deploy customer-orders
+   ```
+
+La función requiere una sesión de cliente y usa `SUPABASE_SERVICE_ROLE_KEY` solo en el servidor para registrar el pedido; Supabase la proporciona automáticamente. Nunca incluyas esa clave ni `GOOGLE_ROUTES_API_KEY` en Vercel, `.env`, código del navegador o Git. La key de Maps Embed configurada como `VITE_GOOGLE_MAPS_API_KEY` es independiente y no sirve para cotizar rutas. Configura las mismas variables secretas y despliega la función en cada proyecto de Supabase utilizado.
 
 ## Registro y panel gerente
 
@@ -73,7 +92,7 @@ Con el esquema aplicado:
 
 - Administración puede crear, editar y eliminar productos; las imágenes se suben al bucket público `product-images`. El stock vacío significa que no se controla inventario.
 - Las imágenes predeterminadas se sirven desde `public` como WebP y se incluyen directamente en Git, sin Git LFS, para que Vercel pueda publicarlas; las imágenes personalizadas usan el bucket público y muestran una imagen local de respaldo si su URL no carga.
-- Los clientes autenticados pueden crear pedidos con un celular de 9 dígitos. Para delivery, la dirección y la referencia son obligatorias; el precio y el stock se validan en la base de datos y el costo configurado es S/ 5.
+- Los clientes autenticados pueden crear pedidos con un celular de 9 dígitos. Para delivery, la dirección, la referencia y la ubicación GPS son obligatorias; el servidor calcula el costo por ruta y la base de datos valida el precio y el stock. El recojo no cobra envío.
 - Caja y administración pueden aceptar pedidos, gestionar recojos y registrar cierres. Para delivery, Caja puede crear un enlace privado para el motorizado; este marca la recogida y la entrega desde su página.
 - Las direcciones y coordenadas se guardan en una tabla privada separada. El cliente y el motorizado con cuenta asignada o enlace pueden consultarlas; Caja y Administración no las reciben en sus consultas de pedidos.
 - Los cambios de pedidos y stock se actualizan en tiempo real cuando la publicación `supabase_realtime` está disponible; también se puede actualizar la lista de pedidos manualmente.

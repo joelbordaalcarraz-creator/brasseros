@@ -307,6 +307,7 @@ function CategoryIcon({ type }: { type: string }) {
   );
 }
 const money = (n: number) => `S/ ${n.toFixed(2)}`;
+const deliveryMoney = (n: number) => `S/ ${n}`;
 type Cart = Record<number, number>;
 type User = {
   role: "admin" | "caja" | "gerente" | "usuario" | "delivery";
@@ -327,6 +328,11 @@ type CustomerDetails = {
   phone: string;
   address: string;
   reference: string;
+};
+type DeliveryQuote = {
+  distanceMeters: number;
+  billableKilometers: number;
+  fee: number;
 };
 type PaymentMethod = "Yape" | "Plin" | "Visa" | "Efectivo";
 type CashierOrderStatus =
@@ -544,6 +550,39 @@ function normalizePhone(value: string): string {
 function safeInteger(value: unknown): number | null {
   const parsed = finiteNumber(value);
   return parsed !== null && Number.isSafeInteger(parsed) ? parsed : null;
+}
+
+function isDeliveryQuote(value: unknown): value is DeliveryQuote {
+  if (typeof value !== "object" || value === null) return false;
+  const quote = value as Record<string, unknown>;
+  const distanceMeters = safeInteger(quote.distanceMeters);
+  const billableKilometers = safeInteger(quote.billableKilometers);
+  const fee = safeInteger(quote.fee);
+  if (distanceMeters === null || billableKilometers === null || fee === null) return false;
+  const expectedKilometers = Math.max(1, Math.ceil(distanceMeters / 1000));
+  return (
+    distanceMeters >= 0 &&
+    billableKilometers === expectedKilometers &&
+    fee === 4 + expectedKilometers
+  );
+}
+
+async function supabaseFunctionErrorMessage(error: {
+  message: string;
+  context?: unknown;
+}): Promise<string> {
+  if (error.context instanceof Response) {
+    const body: unknown = await error.context.clone().json().catch(() => null);
+    if (
+      typeof body === "object" &&
+      body !== null &&
+      "error" in body &&
+      typeof body.error === "string"
+    ) {
+      return body.error;
+    }
+  }
+  return error.message;
 }
 
 function isDatabaseProduct(value: unknown): value is Record<string, unknown> {
@@ -952,10 +991,11 @@ function LegalPage({ page }: { page: "terms" | "privacy" }) {
               </p>
               <h3>Ubicación GPS</h3>
               <p>
-                Si eliges compartir tu ubicación, el punto GPS se adjunta al pedido para facilitar
-                la entrega. El repartidor solo comparte su ubicación cuando inicia el seguimiento
-                desde su panel; el cliente y el personal autorizado pueden verla en el pedido
-                asignado. Google Maps recibe las coordenadas para mostrar el mapa. La última
+                Para pedidos de delivery conectados a Supabase, la ubicación GPS es obligatoria:
+                Google Routes recibe las coordenadas para calcular la distancia por calles y el
+                costo del envío, y el punto se guarda con el pedido para facilitar la entrega. El
+                repartidor solo comparte su ubicación cuando inicia el seguimiento desde su panel;
+                el cliente y el personal autorizado pueden verla en el pedido asignado. La última
                 ubicación del repartidor se elimina cuando el pedido se entrega o se reasigna.
               </p>
               <h3>Uso, proveedores y seguridad</h3>
@@ -1195,6 +1235,8 @@ export default function App() {
   const [customerCoordinates, setCustomerCoordinates] = useState<Coordinates | null>(null);
   const [customerLocationLoading, setCustomerLocationLoading] = useState(false);
   const [customerLocationError, setCustomerLocationError] = useState("");
+  const [deliveryQuote, setDeliveryQuote] = useState<DeliveryQuote | null>(null);
+  const [deliveryQuoteLoading, setDeliveryQuoteLoading] = useState(false);
   const [deliveryLocations, setDeliveryLocations] = useState<Record<number, RecordedLocation>>({});
   const [deliveryLocationError, setDeliveryLocationError] = useState("");
   const [activeTrackingOrderId, setActiveTrackingOrderId] = useState<number | null>(null);
@@ -1222,7 +1264,8 @@ export default function App() {
   const items = products.filter((p) => cart[p.id] > 0);
   const quantity = Object.values(cart).reduce((a, b) => a + b, 0);
   const subtotal = items.reduce((s, p) => s + p.price * cart[p.id], 0);
-  const shipping = delivery && quantity ? 5 : 0;
+  const shipping = delivery && quantity ? (supabase ? (deliveryQuote?.fee ?? 0) : 5) : 0;
+  const deliveryQuotePending = Boolean(supabase && delivery && quantity && !deliveryQuote);
   const customerPhone = normalizePhone(details.phone);
   const customerOrders = user?.authUserId
     ? cashierOrders.filter((order) => order.customerId === user.authUserId)
@@ -1380,6 +1423,7 @@ export default function App() {
         setUser(null);
         setAdminOrdersOpen(false);
         setCustomerCoordinates(null);
+        setDeliveryQuote(null);
         setActiveTrackingOrderId(null);
         setCourierCoordinates(null);
         setAuthLoading(false);
@@ -1869,15 +1913,32 @@ export default function App() {
   }
   async function captureCustomerLocation() {
     setCustomerLocationError("");
+    setDeliveryQuote(null);
     setCustomerLocationLoading(true);
     try {
       const coordinates = await getCurrentCoordinates();
       setCustomerCoordinates(coordinates);
+      if (supabase) {
+        setDeliveryQuoteLoading(true);
+        const { data, error } = await supabase.functions.invoke("customer-orders", {
+          body: {
+            action: "quote",
+            latitude: coordinates.latitude,
+            longitude: coordinates.longitude,
+          },
+        });
+        if (error) throw new Error(await supabaseFunctionErrorMessage(error));
+        if (!isDeliveryQuote(data)) {
+          throw new Error("Supabase devolvió una cotización de envío no válida.");
+        }
+        setDeliveryQuote(data);
+      }
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       setCustomerLocationError(message);
     } finally {
       setCustomerLocationLoading(false);
+      setDeliveryQuoteLoading(false);
     }
   }
   function goHome() {
@@ -1949,6 +2010,14 @@ export default function App() {
           setCheckoutError("Ingresa una referencia para encontrar la dirección.");
           return;
         }
+        if (supabase && !customerCoordinates) {
+          setCheckoutError("Comparte tu ubicación GPS para calcular el costo del delivery.");
+          return;
+        }
+        if (supabase && !deliveryQuote) {
+          setCheckoutError("Calcula el costo del delivery antes de continuar.");
+          return;
+        }
       }
       setStep(step + 1);
       return;
@@ -1971,6 +2040,14 @@ export default function App() {
       setCheckoutError("Ingresa una referencia para encontrar la dirección.");
       return;
     }
+    if (supabase && delivery && !customerCoordinates) {
+      setCheckoutError("Comparte tu ubicación GPS para calcular el costo del delivery.");
+      return;
+    }
+    if (supabase && delivery && !deliveryQuote) {
+      setCheckoutError("Calcula el costo del delivery antes de finalizar el pedido.");
+      return;
+    }
     if (checkoutSubmitting) return;
 
     setCheckoutSubmitting(true);
@@ -1980,34 +2057,45 @@ export default function App() {
           setCheckoutError("Inicia sesión con una cuenta de cliente para realizar el pedido.");
           return;
         }
-        const { data, error } = await supabase.rpc("place_order", {
-          p_first_name: details.name.trim(),
-          p_last_name: details.surname.trim(),
-          p_phone: phone,
-          p_fulfillment: delivery ? "delivery" : "pickup",
-          p_delivery_address: delivery ? details.address.trim() : "",
-          p_delivery_reference: delivery ? details.reference.trim() : "",
-          p_delivery_latitude: delivery ? (customerCoordinates?.latitude ?? null) : null,
-          p_delivery_longitude: delivery ? (customerCoordinates?.longitude ?? null) : null,
-          p_notes: orderNote.trim(),
-          p_payment:
-            payment === "Yape"
-              ? "yape"
-              : payment === "Plin"
-                ? "plin"
-                : payment === "Visa"
-                  ? "visa"
-                  : "cash",
-          p_items: items.map((product) => ({
-            product_id: product.id,
-            quantity: cart[product.id],
-          })),
+        const { data, error } = await supabase.functions.invoke("customer-orders", {
+          body: {
+            action: "submit",
+            firstName: details.name.trim(),
+            lastName: details.surname.trim(),
+            phone,
+            fulfillment: delivery ? "delivery" : "pickup",
+            address: delivery ? details.address.trim() : "",
+            reference: delivery ? details.reference.trim() : "",
+            latitude: delivery ? customerCoordinates?.latitude : null,
+            longitude: delivery ? customerCoordinates?.longitude : null,
+            notes: orderNote.trim(),
+            payment:
+              payment === "Yape"
+                ? "yape"
+                : payment === "Plin"
+                  ? "plin"
+                  : payment === "Visa"
+                    ? "visa"
+                    : "cash",
+            items: items.map((product) => ({
+              productId: product.id,
+              quantity: cart[product.id],
+            })),
+          },
         });
         if (error) {
-          setCheckoutError(`No se pudo registrar el pedido: ${error.message}`);
+          setCheckoutError(
+            `No se pudo registrar el pedido: ${await supabaseFunctionErrorMessage(error)}`,
+          );
           return;
         }
-        const orderId = finiteNumber(data);
+        const orderResult: unknown = data;
+        const orderId =
+          typeof orderResult === "object" &&
+          orderResult !== null &&
+          "orderId" in orderResult
+            ? finiteNumber(orderResult.orderId)
+            : null;
         if (orderId === null) {
           setCheckoutError("Supabase no devolvió un identificador de pedido válido.");
           return;
@@ -2258,6 +2346,7 @@ export default function App() {
     setModal(null);
     setAdminOrdersOpen(false);
     setCustomerCoordinates(null);
+    setDeliveryQuote(null);
     setActiveTrackingOrderId(null);
     setCourierCoordinates(null);
     if (user?.authUserId && supabase) {
@@ -2681,6 +2770,7 @@ export default function App() {
           onClick={() => {
             setDelivery(false);
             setCustomerCoordinates(null);
+            setDeliveryQuote(null);
           }}
         >
           <Icon name="bag" size={15} />
@@ -2740,11 +2830,17 @@ export default function App() {
         </div>
         <div>
           <span>Costo de {delivery ? "envío" : "recojo"}</span>
-          <span>{quantity ? money(shipping) : "—"}</span>
+          <span>
+            {quantity
+              ? deliveryQuotePending
+                ? "Cotiza con GPS"
+                : deliveryMoney(shipping)
+              : "—"}
+          </span>
         </div>
         <div className="total">
           <b>Total</b>
-          <b>{money(subtotal + shipping)}</b>
+          <b>{deliveryQuotePending ? "Pendiente" : money(subtotal + shipping)}</b>
         </div>
       </div>
       <button
@@ -3367,7 +3463,9 @@ export default function App() {
       {user.role === "usuario" && (
         <button
           className="floating-cart"
-          aria-label={`Revisar carrito con ${quantity} ${quantity === 1 ? "producto" : "productos"}, total ${money(subtotal + shipping)}`}
+          aria-label={`Revisar carrito con ${quantity} ${quantity === 1 ? "producto" : "productos"}, ${
+            deliveryQuotePending ? "total pendiente de cotizar" : `total ${money(subtotal + shipping)}`
+          }`}
           onClick={() => setModal("cart")}
         >
           <span className="floating-cart-icon">
@@ -4254,21 +4352,34 @@ export default function App() {
                                 onClick={() => void captureCustomerLocation()}
                                 disabled={customerLocationLoading}
                               >
-                                {customerLocationLoading
-                                  ? "Obteniendo ubicación..."
-                                  : customerCoordinates
-                                    ? "Actualizar mi ubicación GPS"
-                                    : "Usar mi ubicación GPS"}
+                                {deliveryQuoteLoading
+                                  ? "Calculando tarifa por ruta..."
+                                  : customerLocationLoading
+                                    ? "Obteniendo ubicación..."
+                                    : customerCoordinates
+                                      ? "Actualizar ubicación y tarifa"
+                                      : "Compartir GPS y calcular tarifa"}
                               </button>
                               <p className="location-consent-note">
                                 {supabase
-                                  ? "La ubicación es opcional. Si la compartes, se guardará con el pedido para ayudar al repartidor a encontrar la dirección."
+                                  ? "Para calcular el delivery debes compartir tu GPS. Google Maps Routes calculará la distancia por calles y la tarifa; las coordenadas se guardarán con el pedido."
                                   : "La ubicación es opcional y solo se guarda en esta demostración local; no se enviará a un repartidor."}
                               </p>
                               {customerLocationError && (
                                 <p className="form-error" role="alert">
                                   {customerLocationError}
                                 </p>
+                              )}
+                              {deliveryQuote && (
+                                <div className="info-box" role="status">
+                                  <Icon name="bike" size={19} />
+                                  <span>
+                                    Distancia por ruta:{" "}
+                                    <b>{(deliveryQuote.distanceMeters / 1000).toFixed(2)} km</b>
+                                    {" · "}Se cobran {deliveryQuote.billableKilometers} km:{" "}
+                                    <b>{deliveryMoney(deliveryQuote.fee)}</b>
+                                  </span>
+                                </div>
                               )}
                               {customerCoordinates && (
                                 <>
@@ -4279,7 +4390,10 @@ export default function App() {
                                   <button
                                     type="button"
                                     className="text-button"
-                                    onClick={() => setCustomerCoordinates(null)}
+                                    onClick={() => {
+                                      setCustomerCoordinates(null);
+                                      setDeliveryQuote(null);
+                                    }}
                                   >
                                     Quitar ubicación GPS
                                   </button>
@@ -4290,7 +4404,12 @@ export default function App() {
                                 <span>
                                   Tiempo estimado: <b>35–50 minutos</b>
                                   <br />
-                                  Envío: {money(shipping)} · Sujeto a cobertura.
+                                  Envío:{" "}
+                                  {supabase && !deliveryQuote
+                                    ? deliveryQuoteLoading
+                                      ? "calculando..."
+                                      : "requiere cotización GPS"
+                                    : deliveryMoney(shipping)}
                                 </span>
                               </div>
                               <div className="info-box live-tracking-note">
@@ -4349,11 +4468,19 @@ export default function App() {
                             </div>
                             <div>
                               <span>{delivery ? "Delivery" : "Recojo"}</span>
-                              <span>{money(shipping)}</span>
+                              <span>
+                                {supabase && delivery && !deliveryQuote
+                                  ? "Pendiente de cotización"
+                                  : deliveryMoney(shipping)}
+                              </span>
                             </div>
                             <div>
                               <b>Total del pedido</b>
-                              <strong>{money(subtotal + shipping)}</strong>
+                              <strong>
+                                {supabase && delivery && !deliveryQuote
+                                  ? "Pendiente"
+                                  : money(subtotal + shipping)}
+                              </strong>
                             </div>
                           </div>
                           <div className="demo-box">
@@ -4429,6 +4556,7 @@ export default function App() {
                       onClick={() => {
                         setCart({});
                         setCustomerCoordinates(null);
+                        setDeliveryQuote(null);
                         setModal(null);
                       }}
                     >
