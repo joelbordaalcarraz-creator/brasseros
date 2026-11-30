@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import type { FormEvent, ReactNode } from "react";
+import type { FormEvent, ReactNode, SyntheticEvent } from "react";
 import type { User as SupabaseAuthUser } from "@supabase/supabase-js";
 import { isSupabaseConfigured, supabase } from "./lib/supabase";
 import GoogleMapLocation from "./components/GoogleMapLocation";
@@ -148,6 +148,46 @@ type Product = {
   sortOrder?: number;
 };
 const chicken = "/images/pollo-brasa.png";
+const productImageByCategory: Record<string, string> = {
+  "Pollos a la brasa": chicken,
+  Combos: chicken,
+  Broaster: "/images/broaster.jpg",
+  Parrillas: "/images/parrilla.jpg",
+  Complementos: "/images/papas.jpg",
+  Bebidas: "/images/chicha.jpg",
+};
+const defaultRemoteProductImages = new Map([
+  ["photo-1562967914-608f82629710", "/images/broaster.jpg"],
+  ["photo-1546833999-b9f581a1996d", "/images/parrilla.jpg"],
+  ["photo-1573080496219-bb080dd4f877", "/images/papas.jpg"],
+  ["photo-1513558161293-cdaf765edfd7", "/images/chicha.jpg"],
+]);
+function productImageFallback(product: Pick<Product, "category">): string {
+  return productImageByCategory[product.category] ?? chicken;
+}
+function localizeDefaultProductImage(image: string): string {
+  for (const [remoteId, localImage] of defaultRemoteProductImages) {
+    if (image.includes(remoteId)) return localImage;
+  }
+  return image;
+}
+function handleProductImageError(
+  event: SyntheticEvent<HTMLImageElement>,
+  fallbackImage: string,
+) {
+  const image = event.currentTarget;
+  if (image.dataset.fallbackStage === "placeholder") return;
+  if (image.dataset.fallbackStage === "fallback") {
+    image.dataset.fallbackStage = "placeholder";
+    image.src = "/images/image-fallback.svg";
+    return;
+  }
+  image.dataset.fallbackStage = "fallback";
+  image.src = fallbackImage;
+}
+function handleProductImageLoad(event: SyntheticEvent<HTMLImageElement>) {
+  delete event.currentTarget.dataset.fallbackStage;
+}
 const initialProducts: Product[] = [
   {
     id: 1,
@@ -174,8 +214,7 @@ const initialProducts: Product[] = [
     description: "2 piezas de pollo supercrocante, papas fritas y nuestras cremas.",
     price: 19.9,
     category: "Broaster",
-    image:
-      "https://images.unsplash.com/photo-1562967914-608f82629710?auto=format&fit=crop&w=800&q=85",
+    image: "/images/broaster.jpg",
   },
   {
     id: 4,
@@ -191,8 +230,7 @@ const initialProducts: Product[] = [
     description: "Jugoso corte de res, chorizo parrillero, papas y chimichurri artesanal.",
     price: 46.9,
     category: "Parrillas",
-    image:
-      "https://images.unsplash.com/photo-1546833999-b9f581a1996d?auto=format&fit=crop&w=800&q=85",
+    image: "/images/parrilla.jpg",
     tag: "A la parrilla",
   },
   {
@@ -201,8 +239,7 @@ const initialProducts: Product[] = [
     description: "Una porción generosa de papas doradas, crocantes y recién hechas.",
     price: 12.9,
     category: "Complementos",
-    image:
-      "https://images.unsplash.com/photo-1573080496219-bb080dd4f877?auto=format&fit=crop&w=800&q=85",
+    image: "/images/papas.jpg",
   },
   {
     id: 7,
@@ -210,8 +247,7 @@ const initialProducts: Product[] = [
     description: "Refrescante chicha de maíz morado con piña y un toque de canela. 1 L.",
     price: 12,
     category: "Bebidas",
-    image:
-      "https://images.unsplash.com/photo-1513558161293-cdaf765edfd7?auto=format&fit=crop&w=800&q=85",
+    image: "/images/chicha.jpg",
   },
 ];
 const categories = [
@@ -531,7 +567,7 @@ function mapDatabaseProduct(product: Record<string, unknown>): Product {
     description: String(product.description),
     price: Number(product.price),
     category: String(product.category),
-    image: String(product.image_url),
+    image: localizeDefaultProductImage(String(product.image_url)),
     ...(typeof product.tag === "string" ? { tag: product.tag } : {}),
     ...(oldPrice !== null ? { oldPrice } : {}),
     stockQuantity: product.stock_quantity === null ? null : Number(product.stock_quantity),
@@ -2662,7 +2698,12 @@ export default function App() {
         <div className="cart-items">
           {items.map((p) => (
             <div className="cart-item" key={p.id}>
-              <img src={p.image} alt="" />
+              <img
+                src={p.image}
+                alt={p.name}
+                onError={(event) => handleProductImageError(event, productImageFallback(p))}
+                onLoad={handleProductImageLoad}
+              />
               <div>
                 <b>{p.name}</b>
                 <span>{money(p.price)}</span>
@@ -3191,7 +3232,13 @@ export default function App() {
                 {filtered.map((p, index) => (
                   <article className="product-card" key={p.id}>
                     <div className={`product-image image-${p.id}`}>
-                      <img src={p.image} alt={p.name} loading="lazy" />
+                      <img
+                        src={p.image}
+                        alt={p.name}
+                        loading="lazy"
+                        onError={(event) => handleProductImageError(event, productImageFallback(p))}
+                        onLoad={handleProductImageLoad}
+                      />
                       {p.tag && (
                         <span className={`product-badge ${p.oldPrice ? "promo-badge" : ""}`}>
                           {!p.oldPrice && <Icon name="flame" size={12} />}
@@ -3320,6 +3367,11 @@ export default function App() {
         >
           <span className="floating-cart-icon">
             <Icon name="bag" size={21} />
+            {quantity > 0 && (
+              <span className="floating-cart-count" aria-hidden="true">
+                {quantity > 99 ? "99+" : quantity}
+              </span>
+            )}
           </span>
         </button>
       )}
@@ -4603,6 +4655,13 @@ export default function App() {
                           <img
                             src={imagePreview || editing?.image || chicken}
                             alt={`Vista previa de ${editing?.name || "la imagen seleccionada"}`}
+                            onError={(event) =>
+                              handleProductImageError(
+                                event,
+                                editing ? productImageFallback(editing) : chicken,
+                              )
+                            }
+                            onLoad={handleProductImageLoad}
                           />
                           <span>Vista previa</span>
                         </div>
@@ -4635,7 +4694,14 @@ export default function App() {
                     <div className="admin-products">
                       {products.map((p) => (
                         <div className="admin-product" key={p.id}>
-                          <img src={p.image} alt="" />
+                          <img
+                            src={p.image}
+                            alt={p.name}
+                            onError={(event) =>
+                              handleProductImageError(event, productImageFallback(p))
+                            }
+                            onLoad={handleProductImageLoad}
+                          />
                           <div>
                             <b>{p.name}</b>
                             <span>{money(p.price)}</span>

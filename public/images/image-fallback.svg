@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 600" role="img" aria-label="Imagen de comida">
+  <rect width="800" height="600" fill="#171717"/>
+  <circle cx="400" cy="300" r="205" fill="#242424" stroke="#b5121b" stroke-width="16"/>
+  <circle cx="400" cy="300" r="155" fill="#f3eee6"/>
+  <path d="M302 345c18-85 68-133 121-120 40 10 54 46 37 81l48 46c13 13 13 35 0 48-13 13-35 13-48 0l-47-47c-35 17-70 13-91-8-12-12-19-28-20-45Z" fill="#b5121b"/>
+  <path d="M286 220c-25-40-21-83 4-110 8 37 30 55 56 68m92 276c28 35 69 44 100 25-35-14-48-39-56-68" fill="none" stroke="#f3eee6" stroke-linecap="round" stroke-width="16"/>
+</svg>

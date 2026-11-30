@@ -72,6 +72,7 @@ Configura `VITE_SUPABASE_URL` y `VITE_SUPABASE_ANON_KEY` en `.env` para desarrol
 Con el esquema aplicado:
 
 - Administración puede crear, editar y eliminar productos; las imágenes se suben al bucket público `product-images`. El stock vacío significa que no se controla inventario.
+- Las imágenes predeterminadas del catálogo se sirven desde `public/images`, incluidas en el despliegue de Vercel; las imágenes personalizadas usan el bucket público y muestran una imagen local de respaldo si su URL no carga.
 - Los clientes autenticados pueden crear pedidos con un celular de 9 dígitos. Para delivery, la dirección y la referencia son obligatorias; el precio y el stock se validan en la base de datos y el costo configurado es S/ 5.
 - Caja y administración pueden aceptar pedidos, gestionar recojos y registrar cierres. Para delivery, Caja puede crear un enlace privado para el motorizado; este marca la recogida y la entrega desde su página.
 - Las direcciones y coordenadas se guardan en una tabla privada separada. El cliente y el motorizado con cuenta asignada o enlace pueden consultarlas; Caja y Administración no las reciben en sus consultas de pedidos.

@@ -1309,11 +1309,11 @@ insert into public.products (
 values
   (1, '1/4 de pollo a la brasa', 'Nuestro clásico. Con papas doraditas, ensalada fresca y cremas de la casa.', 22.90, null, 'Pollos a la brasa', '/images/pollo-brasa.png', 'El favorito', 1),
   (2, 'Combo para compartir', '1 pollo a la brasa + papas familiares + ensalada + gaseosa de 1.5 L.', 69.90, 79.90, 'Combos', '/images/pollo-brasa.png', 'Ahorra S/ 10', 2),
-  (3, 'Broaster crocante', '2 piezas de pollo supercrocante, papas fritas y nuestras cremas.', 19.90, null, 'Broaster', 'https://images.unsplash.com/photo-1562967914-608f82629710?auto=format&fit=crop&w=800&q=85', null, 3),
+  (3, 'Broaster crocante', '2 piezas de pollo supercrocante, papas fritas y nuestras cremas.', 19.90, null, 'Broaster', '/images/broaster.jpg', null, 3),
   (4, '1/2 pollo a la brasa', 'El doble de sabor, con papas fritas, ensalada fresca y todas las cremas.', 39.90, null, 'Pollos a la brasa', '/images/pollo-brasa.png', null, 4),
-  (5, 'Parrilla de la casa', 'Jugoso corte de res, chorizo parrillero, papas y chimichurri artesanal.', 46.90, null, 'Parrillas', 'https://images.unsplash.com/photo-1546833999-b9f581a1996d?auto=format&fit=crop&w=800&q=85', 'A la parrilla', 5),
-  (6, 'Papas para compartir', 'Una porción generosa de papas doradas, crocantes y recién hechas.', 12.90, null, 'Complementos', 'https://images.unsplash.com/photo-1573080496219-bb080dd4f877?auto=format&fit=crop&w=800&q=85', null, 6),
-  (7, 'Chicha morada de la casa', 'Refrescante chicha de maíz morado con piña y un toque de canela. 1 L.', 12.00, null, 'Bebidas', 'https://images.unsplash.com/photo-1513558161293-cdaf765edfd7?auto=format&fit=crop&w=800&q=85', null, 7)
+  (5, 'Parrilla de la casa', 'Jugoso corte de res, chorizo parrillero, papas y chimichurri artesanal.', 46.90, null, 'Parrillas', '/images/parrilla.jpg', 'A la parrilla', 5),
+  (6, 'Papas para compartir', 'Una porción generosa de papas doradas, crocantes y recién hechas.', 12.90, null, 'Complementos', '/images/papas.jpg', null, 6),
+  (7, 'Chicha morada de la casa', 'Refrescante chicha de maíz morado con piña y un toque de canela. 1 L.', 12.00, null, 'Bebidas', '/images/chicha.jpg', null, 7)
 on conflict (id) do nothing;
 
 select setval(
