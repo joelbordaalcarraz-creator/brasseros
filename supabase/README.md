@@ -16,6 +16,8 @@
 
 El Client ID y el Client secret de Google se configuran en Supabase, no en el frontend. Nunca pongas el `client secret` de Google ni la clave `service_role` en `.env` o en código de navegador. `.env` está excluido de Git; comparte solo `.env.example`.
 
+La sesión de Supabase se almacena en `sessionStorage` del navegador/WebView, no en almacenamiento persistente. Se conserva al recargar la misma pestaña y durante el inicio de sesión OAuth, pero se elimina al cerrar la pestaña o terminar la instancia de la app; minimizarla o cambiar temporalmente a Maps/WhatsApp no cierra la sesión.
+
 ## Endurecimiento de autenticación y despliegue
 
 `supabase/config.jsonc` endurece los valores predeterminados del entorno local: contraseñas de al menos 12 caracteres con letras y números, confirmación de correo, reautenticación para cambiar la contraseña, límite de intentos de inicio/registro y sesiones con expiración por tiempo e inactividad. Estos valores **no actualizan el proyecto alojado**. En el Dashboard de Supabase configura también una longitud mínima de 12, requisitos de letras y números, confirmación de correo (configura SMTP primero), límites de solicitudes razonables y expiración de sesión. **No habilites CAPTCHA todavía:** la app aún no genera ni envía el token CAPTCHA a Supabase; primero hay que integrarlo en el frontend. Activa la verificación de correo antes de permitir que usuarios nuevos entren. Mantén las URL de redirección de Auth limitadas a los orígenes reales, por ejemplo `https://brasseros.vercel.app` y, solo para desarrollo, `http://localhost:8443`; evita comodines amplios.
