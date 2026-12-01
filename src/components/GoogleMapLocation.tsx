@@ -38,7 +38,7 @@ export default function GoogleMapLocation({
           title={title}
           src={embedUrl}
           loading="lazy"
-          referrerPolicy="no-referrer-when-downgrade"
+          referrerPolicy="strict-origin-when-cross-origin"
           allowFullScreen
         />
       ) : (

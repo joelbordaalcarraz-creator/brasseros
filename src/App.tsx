@@ -1,5 +1,9 @@
 import { useEffect, useRef, useState } from "react";
 import type { FormEvent, ReactNode, SyntheticEvent } from "react";
+import { App as CapacitorApp } from "@capacitor/app";
+import { Browser } from "@capacitor/browser";
+import { Capacitor } from "@capacitor/core";
+import { Geolocation } from "@capacitor/geolocation";
 import type { User as SupabaseAuthUser } from "@supabase/supabase-js";
 import { isSupabaseConfigured, supabase } from "./lib/supabase";
 import GoogleMapLocation from "./components/GoogleMapLocation";
@@ -308,6 +312,9 @@ function CategoryIcon({ type }: { type: string }) {
 }
 const money = (n: number) => `S/ ${n.toFixed(2)}`;
 const deliveryMoney = (n: number) => `S/ ${n}`;
+const nativeAuthRedirectUrl = "com.brasseros.app://auth/callback";
+const productImageMimeTypes = new Set(["image/jpeg", "image/png", "image/webp"]);
+const productImageMaxBytes = 5 * 1024 * 1024;
 type Cart = Record<number, number>;
 type User = {
   role: "admin" | "caja" | "gerente" | "usuario" | "delivery";
@@ -381,8 +388,14 @@ type CourierLinkOrder = {
   status: "riderRequested" | "onTheWay";
   delivery_address: string;
   delivery_reference: string;
+  customer_name: string;
+  items: { product_name: string; quantity: number }[];
+  total: number;
+  payment: "yape" | "plin" | "visa" | "cash" | null;
+  delivery_latitude: number | null;
+  delivery_longitude: number | null;
 };
-type PreparedCourierDispatch = { code: string; url: string; message: string };
+type PreparedCourierDispatch = { code: string; pin: string; url: string; message: string };
 type DatabaseOrder = {
   id: number;
   customer_id: string;
@@ -547,6 +560,14 @@ function normalizePhone(value: string): string {
   return value.replace(/\D/g, "").slice(0, 9);
 }
 
+function meetsPasswordPolicy(password: string): boolean {
+  return password.length >= 12 && /\p{L}/u.test(password) && /\p{N}/u.test(password);
+}
+
+function isAllowedProductImage(file: File): boolean {
+  return file.size > 0 && file.size <= productImageMaxBytes && productImageMimeTypes.has(file.type);
+}
+
 function safeInteger(value: unknown): number | null {
   const parsed = finiteNumber(value);
   return parsed !== null && Number.isSafeInteger(parsed) ? parsed : null;
@@ -682,7 +703,26 @@ function isCourierLinkOrder(value: unknown): value is CourierLinkOrder {
     typeof order.order_code === "string" &&
     (order.status === "riderRequested" || order.status === "onTheWay") &&
     typeof order.delivery_address === "string" &&
-    typeof order.delivery_reference === "string"
+    typeof order.delivery_reference === "string" &&
+    typeof order.customer_name === "string" &&
+    Array.isArray(order.items) &&
+    order.items.every(
+      (item) =>
+        typeof item === "object" &&
+        item !== null &&
+        typeof item.product_name === "string" &&
+        safeInteger(item.quantity) !== null,
+    ) &&
+    typeof order.total === "number" &&
+    Number.isFinite(order.total) &&
+    (order.payment === null ||
+      order.payment === "yape" ||
+      order.payment === "plin" ||
+      order.payment === "visa" ||
+      order.payment === "cash") &&
+    (order.delivery_latitude === null || finiteNumber(order.delivery_latitude) !== null) &&
+    (order.delivery_longitude === null || finiteNumber(order.delivery_longitude) !== null) &&
+    (order.delivery_latitude === null) === (order.delivery_longitude === null)
   );
 }
 
@@ -824,7 +864,19 @@ function readImageAsDataUrl(file: File): Promise<string> {
   });
 }
 
-function getCurrentCoordinates(): Promise<Coordinates> {
+function getAuthRedirectUrl(): string {
+  return Capacitor.isNativePlatform() ? nativeAuthRedirectUrl : window.location.origin;
+}
+
+async function getCurrentCoordinates(): Promise<Coordinates> {
+  if (Capacitor.isNativePlatform()) {
+    const position = await Geolocation.getCurrentPosition({
+      enableHighAccuracy: true,
+      maximumAge: 0,
+      timeout: 15000,
+    });
+    return { latitude: position.coords.latitude, longitude: position.coords.longitude };
+  }
   if (!navigator.geolocation) {
     return Promise.reject(new Error("Este navegador no permite obtener la ubicación GPS."));
   }
@@ -855,6 +907,12 @@ function createCourierToken(): string {
   const bytes = new Uint8Array(32);
   window.crypto.getRandomValues(bytes);
   return Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
+function createCourierPin(): string {
+  const random = new Uint32Array(1);
+  window.crypto.getRandomValues(random);
+  return String(random[0] % 10000).padStart(4, "0");
 }
 
 async function hashCourierToken(token: string): Promise<string> {
@@ -1036,41 +1094,56 @@ function LegalPage({ page }: { page: "terms" | "privacy" }) {
 
 function ExternalCourierDeliveryPage({ token }: { token: string }) {
   const [order, setOrder] = useState<CourierLinkOrder | null>(null);
-  const [loading, setLoading] = useState(true);
+  const [pin, setPin] = useState("");
+  const [submittedPin, setSubmittedPin] = useState<string | null>(null);
+  const [loading, setLoading] = useState(false);
   const [updating, setUpdating] = useState(false);
   const [completed, setCompleted] = useState(false);
   const [error, setError] = useState("");
 
   useEffect(() => {
+    const pinToVerify = submittedPin ?? "";
+    if (pinToVerify.length === 0) return;
     let active = true;
+    setLoading(true);
 
     async function loadDelivery() {
       if (!supabase) {
         setError("El servicio de pedidos no está disponible en este momento.");
+        setSubmittedPin(null);
         setLoading(false);
         return;
       }
 
       try {
-        const tokenHash = await hashCourierToken(token);
-        const { data, error: requestError } = await supabase.rpc("courier_get_delivery_by_token", {
-          p_token_hash: tokenHash,
-        });
+        const [tokenHash, pinHash] = await Promise.all([
+          hashCourierToken(token),
+          hashCourierToken(pinToVerify),
+        ]);
+        const { data, error: requestError } = await supabase.rpc(
+          "courier_get_delivery_manifest_by_token",
+          { p_token_hash: tokenHash, p_pin_hash: pinHash },
+        );
         if (!active) return;
         if (requestError) {
           setError(`No se pudo consultar el pedido: ${requestError.message}`);
+          setSubmittedPin(null);
           return;
         }
 
         const row = Array.isArray(data) ? data[0] : null;
         if (!isCourierLinkOrder(row)) {
-          setError("Este enlace ya no está disponible o el pedido finalizó.");
+          setError("El PIN no es válido o este enlace ya fue cerrado.");
+          setSubmittedPin(null);
           return;
         }
         setOrder(row);
       } catch (requestError) {
         const message = requestError instanceof Error ? requestError.message : String(requestError);
-        if (active) setError(`No se pudo abrir el pedido: ${message}`);
+        if (active) {
+          setError(`No se pudo abrir el pedido: ${message}`);
+          setSubmittedPin(null);
+        }
       } finally {
         if (active) setLoading(false);
       }
@@ -1080,18 +1153,34 @@ function ExternalCourierDeliveryPage({ token }: { token: string }) {
     return () => {
       active = false;
     };
-  }, [token]);
+  }, [submittedPin, token]);
+
+  function submitCourierPin(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const enteredPin = pin.trim();
+    if (!/^\d{4}$/.test(enteredPin)) {
+      setError("Ingresa el PIN de 4 dígitos que recibiste por WhatsApp.");
+      return;
+    }
+    setError("");
+    setSubmittedPin(enteredPin);
+  }
 
   async function updateDeliveryStatus() {
-    if (!supabase || !order || updating) return;
+    const pinToVerify = submittedPin;
+    if (!supabase || !order || !pinToVerify || updating) return;
     setUpdating(true);
     setError("");
 
     const nextStatus = order.status === "riderRequested" ? "onTheWay" : "delivered";
     try {
-      const tokenHash = await hashCourierToken(token);
+      const [tokenHash, pinHash] = await Promise.all([
+        hashCourierToken(token),
+        hashCourierToken(pinToVerify),
+      ]);
       const { error: requestError } = await supabase.rpc("courier_update_delivery_status", {
         p_token_hash: tokenHash,
+        p_pin_hash: pinHash,
         p_status: nextStatus,
       });
       if (requestError) {
@@ -1112,72 +1201,200 @@ function ExternalCourierDeliveryPage({ token }: { token: string }) {
     }
   }
 
+  const paymentLabel =
+    order?.payment === "yape"
+      ? "Yape"
+      : order?.payment === "plin"
+        ? "Plin"
+        : order?.payment === "visa"
+          ? "Visa"
+          : order?.payment === "cash"
+            ? "Efectivo"
+            : "método por confirmar";
+  const hasCoordinates =
+    order?.delivery_latitude !== null &&
+    order?.delivery_latitude !== undefined &&
+    order.delivery_longitude !== null &&
+    order.delivery_longitude !== undefined;
+  const googleMapsUrl = hasCoordinates
+    ? `https://www.google.com/maps/dir/?api=1&destination=${order.delivery_latitude},${order.delivery_longitude}&travelmode=driving`
+    : null;
+  const wazeUrl = hasCoordinates
+    ? `https://waze.com/ul?ll=${order.delivery_latitude}%2C${order.delivery_longitude}&navigate=yes`
+    : null;
+
   return (
     <main className="courier-link-page">
       <section className="courier-link-card" aria-labelledby="courier-link-title">
-        <span className="eyebrow">BRASSEROS · ENTREGA</span>
-        <h1 id="courier-link-title">Seguimiento del pedido</h1>
         {loading ? (
-          <p role="status">Cargando los datos de entrega...</p>
+          <div className="courier-link-loading" role="status">
+            <span className="eyebrow">BRASSEROS · DESPACHO</span>
+            <p>Cargando los datos de entrega...</p>
+          </div>
+        ) : !order && !completed ? (
+          <div className="courier-link-pin-gate">
+            <span className="courier-link-success-icon">
+              <Icon name="pin" size={30} />
+            </span>
+            <span className="courier-link-success-label">ACCESO AL DESPACHO</span>
+            <h1 id="courier-link-title">Ingresa tu PIN</h1>
+            <p>Escribe el PIN de 4 dígitos enviado por WhatsApp para ver el pedido.</p>
+            <form onSubmit={submitCourierPin}>
+              <label htmlFor="courier-pin">PIN de motorizado</label>
+              <input
+                id="courier-pin"
+                name="courier-pin"
+                type="text"
+                inputMode="numeric"
+                autoComplete="one-time-code"
+                pattern="[0-9]{4}"
+                maxLength={4}
+                required
+                value={pin}
+                onChange={(event) => {
+                  setPin(event.currentTarget.value.replace(/\D/g, "").slice(0, 4));
+                  setError("");
+                }}
+                placeholder="0000"
+              />
+              {error && (
+                <p className="courier-link-expired-message" role="alert">
+                  {error}
+                </p>
+              )}
+              <button className="courier-link-home" type="submit">
+                VER PEDIDO
+              </button>
+            </form>
+          </div>
         ) : completed ? (
-          <div className="courier-link-complete" role="status">
-            <Icon name="check" size={22} />
-            <div>
-              <b>Pedido entregado</b>
-              <p>Gracias. Este enlace privado ya fue cerrado.</p>
+          <div className="courier-link-success" role="status">
+            <span className="courier-link-success-icon">
+              <Icon name="check" size={34} />
+            </span>
+            <span className="courier-link-success-label">ENTREGA COMPLETADA</span>
+            <h1 id="courier-link-title">Misión cumplida</h1>
+            <p>
+              El pedido <strong>#{order?.order_code}</strong> ya fue entregado y finalizado.
+            </p>
+            <div className="courier-link-disabled">
+              <Icon name="check" size={17} />
+              <div>
+                <b>Enlace desactivado</b>
+                <small>Este enlace de despacho se cerró para mantener la plataforma segura.</small>
+              </div>
             </div>
+            <a className="courier-link-home" href="/">
+              VOLVER AL INICIO
+            </a>
           </div>
         ) : order ? (
           <>
-            <p className="courier-link-code">
-              Código del pedido <strong>{order.order_code}</strong>
-            </p>
-            <div className="courier-link-address">
-              <b>Dirección de entrega</b>
-              <p>{order.delivery_address}</p>
-              {order.delivery_reference && <small>Referencia: {order.delivery_reference}</small>}
+            <header className="courier-link-header">
+              <span className="courier-link-brand-icon">
+                <Icon name="pin" size={25} />
+              </span>
+              <span className="eyebrow">PANEL DE DESPACHO MOTORIZADO</span>
+              <h1 id="courier-link-title">#{order.order_code}</h1>
+            </header>
+            <div className="courier-link-content">
+              <section className="courier-link-order-info" aria-label="Detalle de entrega">
+                <div className="courier-link-destination-heading">
+                  <span className="courier-link-destination-icon">
+                    <Icon name="pin" size={20} />
+                  </span>
+                  <div>
+                    <span>CLIENTE &amp; DESTINO:</span>
+                    <strong>{order.customer_name}</strong>
+                  </div>
+                </div>
+                <p className="courier-link-address-text">{order.delivery_address}</p>
+                {order.delivery_reference && (
+                  <small className="courier-link-reference">
+                    Referencia: {order.delivery_reference}
+                  </small>
+                )}
+                <div className="courier-link-divider" />
+                <span className="courier-link-items-label">PLATOS DE LA COMANDA:</span>
+                <ul className="courier-link-items">
+                  {order.items.map((item, index) => (
+                    <li key={`${item.product_name}-${index}`}>
+                      <span>{item.product_name}</span>
+                      <strong>× {item.quantity}</strong>
+                    </li>
+                  ))}
+                </ul>
+                <div className="courier-link-payment">
+                  <div>
+                    <Icon name="check" size={17} />
+                    <strong>MONTO A COBRAR AL ENTREGAR:</strong>
+                    <strong>{money(order.total)}</strong>
+                  </div>
+                  <small>PAGO CONTRA ENTREGA · {paymentLabel.toUpperCase()}</small>
+                </div>
+              </section>
+
+              <section
+                className={`courier-link-status ${order.status === "riderRequested" ? "is-pickup" : "is-delivery"}`}
+                role="status"
+              >
+                <span className="courier-link-status-icon">
+                  <Icon name={order.status === "riderRequested" ? "clock" : "bike"} size={18} />
+                </span>
+                <div>
+                  <strong>
+                    {order.status === "riderRequested"
+                      ? "EN CAMINO A LA COCINA"
+                      : "EN CAMINO A DOMICILIO"}
+                  </strong>
+                  <p>
+                    {order.status === "riderRequested"
+                      ? "Cuando cocina te entregue el pedido, presiona el botón."
+                      : "Dirígete al destino. Al entregar el pedido, confirma abajo."}
+                  </p>
+                </div>
+              </section>
+
+              {order.status === "onTheWay" && googleMapsUrl && wazeUrl && (
+                <nav className="courier-link-navigation" aria-label="Abrir navegación">
+                  <a href={googleMapsUrl} target="_blank" rel="noopener noreferrer">
+                    <Icon name="pin" size={16} />
+                    GOOGLE MAPS
+                  </a>
+                  <a href={wazeUrl} target="_blank" rel="noopener noreferrer">
+                    <Icon name="arrow" size={16} />
+                    WAZE
+                  </a>
+                </nav>
+              )}
+
+              {error && (
+                <p className="form-error" role="alert">
+                  {error}
+                </p>
+              )}
+              <button
+                className={`courier-link-action ${order.status === "riderRequested" ? "is-pickup" : "is-delivered"}`}
+                type="button"
+                onClick={() => void updateDeliveryStatus()}
+                disabled={updating}
+              >
+                <Icon
+                  name={updating ? "clock" : order.status === "riderRequested" ? "bag" : "check"}
+                  size={17}
+                />
+                {updating
+                  ? "ACTUALIZANDO..."
+                  : order.status === "riderRequested"
+                    ? "PEDIDO RECOGIDO (EN CAMINO AL CLIENTE)"
+                    : "CONFIRMAR ENTREGA AL CLIENTE"}
+              </button>
+              <small className="courier-link-private-note">
+                Este enlace es privado para este pedido y se desactiva al confirmar la entrega.
+              </small>
             </div>
-            <p className="courier-link-status" role="status">
-              Estado:{" "}
-              <strong>
-                {order.status === "riderRequested" ? "Pendiente de recoger" : "Pedido recogido"}
-              </strong>
-            </p>
-            {error && (
-              <p className="form-error" role="alert">
-                {error}
-              </p>
-            )}
-            <button
-              className="primary"
-              type="button"
-              onClick={() => void updateDeliveryStatus()}
-              disabled={updating}
-            >
-              {updating
-                ? "Actualizando..."
-                : order.status === "riderRequested"
-                  ? "Marcar pedido recogido"
-                  : "Marcar pedido entregado"}
-              {!updating && <Icon name="check" size={17} />}
-            </button>
-            <small className="courier-link-private-note">
-              Este enlace es privado y solo corresponde a este pedido. Dejará de funcionar al
-              marcarlo como entregado.
-            </small>
           </>
-        ) : (
-          <>
-            {error && (
-              <p className="form-error" role="alert">
-                {error}
-              </p>
-            )}
-            <a className="secondary courier-link-home" href="/">
-              Ir a Brasseros
-            </a>
-          </>
-        )}
+        ) : null}
       </section>
     </main>
   );
@@ -1306,6 +1523,101 @@ export default function App() {
 
     window.addEventListener("hashchange", syncAuthPage);
     return () => window.removeEventListener("hashchange", syncAuthPage);
+  }, []);
+
+  useEffect(() => {
+    const client = supabase;
+    if (!client || !Capacitor.isNativePlatform()) return;
+    const authClient = client;
+
+    let active = true;
+    let removeAppUrlListener: (() => void) | null = null;
+    const processedUrls = new Set<string>();
+
+    async function handleAuthRedirect(rawUrl: string) {
+      if (processedUrls.has(rawUrl)) return;
+      let callbackUrl: URL;
+      try {
+        callbackUrl = new URL(rawUrl);
+      } catch {
+        return;
+      }
+      if (
+        callbackUrl.protocol !== "com.brasseros.app:" ||
+        callbackUrl.hostname !== "auth" ||
+        callbackUrl.pathname !== "/callback"
+      ) {
+        return;
+      }
+      processedUrls.add(rawUrl);
+
+      try {
+        const fragment = new URLSearchParams(callbackUrl.hash.replace(/^#/, ""));
+        const accessToken = fragment.get("access_token");
+        const refreshToken = fragment.get("refresh_token");
+        const authorizationCode = callbackUrl.searchParams.get("code");
+        const providerError =
+          callbackUrl.searchParams.get("error_description") ??
+          fragment.get("error_description");
+
+        if (providerError) {
+          throw new Error(providerError);
+        }
+
+        let authError: Error | null = null;
+        if (accessToken && refreshToken) {
+          const { error } = await authClient.auth.setSession({
+            access_token: accessToken,
+            refresh_token: refreshToken,
+          });
+          authError = error;
+          if (fragment.get("type") === "recovery") setPasswordRecoveryActive(true);
+        } else if (authorizationCode) {
+          const { error } = await authClient.auth.exchangeCodeForSession(authorizationCode);
+          authError = error;
+        } else {
+          throw new Error("El enlace de autenticación no contiene una sesión válida.");
+        }
+
+        if (authError) throw authError;
+        if (active) setLoginError("");
+      } catch (error) {
+        if (active) {
+          const message = error instanceof Error ? error.message : String(error);
+          setLoginError(`No se pudo completar el inicio de sesión: ${message}`);
+        }
+      } finally {
+        if (active) setGoogleLoginLoading(false);
+        await Browser.close().catch((error: unknown) => {
+          console.error("No se pudo cerrar el navegador de autenticación:", error);
+        });
+      }
+    }
+
+    async function registerDeepLinkListener() {
+      const listener = await CapacitorApp.addListener("appUrlOpen", ({ url }) => {
+        void handleAuthRedirect(url);
+      });
+      removeAppUrlListener = () => {
+        void listener.remove().catch((error: unknown) => {
+          console.error("No se pudo quitar el listener de autenticación:", error);
+        });
+      };
+      const launch = await CapacitorApp.getLaunchUrl();
+      if (launch?.url) await handleAuthRedirect(launch.url);
+    }
+
+    void registerDeepLinkListener().catch((error: unknown) => {
+      if (active) {
+        const message = error instanceof Error ? error.message : String(error);
+        setLoginError(`No se pudo preparar el inicio de sesión nativo: ${message}`);
+      }
+    });
+
+    return () => {
+      active = false;
+      removeAppUrlListener?.();
+    };
   }, []);
 
   function navigateAuthPage(page: AuthPage, preserveMessage = false) {
@@ -1778,68 +2090,106 @@ export default function App() {
       setActiveTrackingOrderId(null);
       return;
     }
-    if (!navigator.geolocation) {
+    const isNative = Capacitor.isNativePlatform();
+    if (!isNative && !navigator.geolocation) {
       setCourierLocationError("Este navegador no permite compartir la ubicación GPS.");
       return;
     }
 
     const client = supabase;
     let active = true;
+    let nativeWatchId: string | null = null;
+    let browserWatchId: number | null = null;
     setCourierLocationError("");
 
-    try {
-      const watchId = navigator.geolocation.watchPosition(
-        (position) => {
-          if (!active) return;
-          const coordinates = {
+    const recordPosition = (coordinates: Coordinates) => {
+      if (!active) return;
+      setCourierCoordinates(coordinates);
+
+      const now = Date.now();
+      if (now - lastLocationWriteRef.current < 10000) return;
+      lastLocationWriteRef.current = now;
+      void client
+        .rpc("courier_record_delivery_location", {
+          p_order_id: activeTrackingOrderId,
+          p_latitude: coordinates.latitude,
+          p_longitude: coordinates.longitude,
+        })
+        .then(
+          ({ error }) => {
+            if (active && error) {
+              setCourierLocationError(`No se pudo compartir tu ubicación: ${error.message}`);
+            }
+          },
+          (error: unknown) => {
+            if (active) {
+              const message = error instanceof Error ? error.message : String(error);
+              setCourierLocationError(`No se pudo compartir tu ubicación: ${message}`);
+            }
+          },
+        );
+    };
+
+    const reportLocationError = (message: string) => {
+      if (active) setCourierLocationError(message);
+    };
+
+    if (isNative) {
+      void Geolocation.watchPosition(
+        { enableHighAccuracy: true, maximumAge: 5000, timeout: 15000, interval: 5000 },
+        (position, error) => {
+          if (error) {
+            reportLocationError("Permite el acceso a la ubicación para compartir tu recorrido.");
+            return;
+          }
+          if (!position) return;
+          recordPosition({
             latitude: position.coords.latitude,
             longitude: position.coords.longitude,
-          };
-          setCourierCoordinates(coordinates);
-
-          const now = Date.now();
-          if (now - lastLocationWriteRef.current < 10000) return;
-          lastLocationWriteRef.current = now;
-          void client
-            .rpc("courier_record_delivery_location", {
-              p_order_id: activeTrackingOrderId,
-              p_latitude: coordinates.latitude,
-              p_longitude: coordinates.longitude,
-            })
-            .then(
-              ({ error }) => {
-              if (active && error) {
-                setCourierLocationError(`No se pudo compartir tu ubicación: ${error.message}`);
-              }
-              },
-              (error: unknown) => {
-              if (active) {
-                const message = error instanceof Error ? error.message : String(error);
-                setCourierLocationError(`No se pudo compartir tu ubicación: ${message}`);
-              }
-              },
-            );
+          });
         },
-        (error) => {
-          if (active) {
-            setCourierLocationError(
-              error.code === error.PERMISSION_DENIED
-                ? "Permite el acceso a la ubicación para compartir tu recorrido."
-                : "No se pudo obtener el GPS. Verifica la señal y vuelve a intentar.",
-            );
+      ).then(
+        (watchId) => {
+          if (!active) {
+            void Geolocation.clearWatch({ id: watchId }).catch((error: unknown) => {
+              console.error("No se pudo detener el GPS nativo:", error);
+            });
+            return;
           }
+          nativeWatchId = watchId;
+        },
+        (error: unknown) => {
+          const message = error instanceof Error ? error.message : String(error);
+          reportLocationError(`No se pudo iniciar el GPS: ${message}`);
+        },
+      );
+    } else {
+      browserWatchId = navigator.geolocation.watchPosition(
+        (position) =>
+          recordPosition({
+            latitude: position.coords.latitude,
+            longitude: position.coords.longitude,
+          }),
+        (error) => {
+          reportLocationError(
+            error.code === error.PERMISSION_DENIED
+              ? "Permite el acceso a la ubicación para compartir tu recorrido."
+              : "No se pudo obtener el GPS. Verifica la señal y vuelve a intentar.",
+          );
         },
         { enableHighAccuracy: true, maximumAge: 5000, timeout: 15000 },
       );
-
-      return () => {
-        active = false;
-        navigator.geolocation.clearWatch(watchId);
-      };
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      setCourierLocationError(`No se pudo iniciar el GPS: ${message}`);
     }
+
+    return () => {
+      active = false;
+      if (nativeWatchId) {
+        void Geolocation.clearWatch({ id: nativeWatchId }).catch((error: unknown) => {
+          console.error("No se pudo detener el GPS nativo:", error);
+        });
+      }
+      if (browserWatchId !== null) navigator.geolocation.clearWatch(browserWatchId);
+    };
   }, [activeTrackingOrderId, cashierOrders, user?.authUserId, user?.role]);
 
   useEffect(() => {
@@ -2190,6 +2540,10 @@ export default function App() {
     const formData = new FormData(event.currentTarget);
     const email = String(formData.get("email")).trim();
     const password = String(formData.get("password"));
+    if (authPage !== "login" && !meetsPasswordPolicy(password)) {
+      setLoginError("Usa al menos 12 caracteres, con letras y números.");
+      return;
+    }
     setLoginError("");
     setAuthMessage("");
     setAuthSubmitting(true);
@@ -2208,7 +2562,7 @@ export default function App() {
         password,
         options: {
           data: { first_name: firstName, last_name: lastName },
-          emailRedirectTo: window.location.origin,
+          emailRedirectTo: getAuthRedirectUrl(),
         },
       });
       if (error) {
@@ -2243,7 +2597,7 @@ export default function App() {
     setAuthSubmitting(true);
     try {
       const { error } = await supabase.auth.resetPasswordForEmail(email, {
-        redirectTo: window.location.origin,
+        redirectTo: getAuthRedirectUrl(),
       });
       if (error) {
         setLoginError(`No se pudo enviar el correo de recuperación: ${error.message}`);
@@ -2270,8 +2624,8 @@ export default function App() {
     const formData = new FormData(event.currentTarget);
     const password = String(formData.get("password"));
     const passwordConfirmation = String(formData.get("password_confirmation"));
-    if (password.length < 8) {
-      setLoginError("La contraseña debe tener al menos 8 caracteres.");
+    if (!meetsPasswordPolicy(password)) {
+      setLoginError("Usa al menos 12 caracteres, con letras y números.");
       return;
     }
     if (password !== passwordConfirmation) {
@@ -2333,13 +2687,27 @@ export default function App() {
 
     setLoginError("");
     setGoogleLoginLoading(true);
-    const { error } = await client.auth.signInWithOAuth({
-      provider: "google",
-      options: { redirectTo: window.location.origin },
-    });
-    if (error) {
+    const isNative = Capacitor.isNativePlatform();
+    try {
+      const { data, error } = await client.auth.signInWithOAuth({
+        provider: "google",
+        options: {
+          redirectTo: getAuthRedirectUrl(),
+          ...(isNative ? { skipBrowserRedirect: true } : {}),
+        },
+      });
+      if (error) throw error;
+      if (isNative) {
+        if (!data.url) {
+          throw new Error("Supabase no devolvió la URL para iniciar sesión.");
+        }
+        await Browser.open({ url: data.url });
+        setGoogleLoginLoading(false);
+      }
+    } catch (error) {
       setGoogleLoginLoading(false);
-      setLoginError(`No se pudo iniciar sesión con Google: ${error.message}`);
+      const message = error instanceof Error ? error.message : String(error);
+      setLoginError(`No se pudo iniciar sesión con Google: ${message}`);
     }
   }
   async function logout() {
@@ -2489,6 +2857,11 @@ export default function App() {
       setDispatchError("Conecta Supabase para generar un enlace privado para el motorizado.");
       return;
     }
+    const order = cashierOrders.find((candidate) => candidate.id === orderId);
+    if (!order) {
+      setDispatchError("No se encontró la información del pedido para preparar el despacho.");
+      return;
+    }
 
     const whatsappWindow = window.open("about:blank", "_blank");
     setDispatchingOrderId(orderId);
@@ -2496,9 +2869,12 @@ export default function App() {
     try {
       const token = createCourierToken();
       const tokenHash = await hashCourierToken(token);
+      const pin = createCourierPin();
+      const pinHash = await hashCourierToken(pin);
       const { data, error } = await supabase.rpc("staff_create_courier_delivery_link", {
         p_order_id: orderId,
         p_token_hash: tokenHash,
+        p_pin_hash: pinHash,
       });
       if (error) {
         throw new Error(error.message);
@@ -2510,14 +2886,22 @@ export default function App() {
       const url = new URL(window.location.href);
       url.hash = `/motorizado/${token}`;
       const message = [
-        "Hola, tienes un pedido de Brasseros para entregar.",
-        `Código del pedido: ${data}`,
-        `Consulta la dirección y actualiza la entrega aquí: ${url.toString()}`,
-        "Este enlace es privado para este pedido y dejará de funcionar cuando marques la entrega.",
+        "*🔶 DESPACHO DE DELIVERY — BRASSEROS*",
+        "━━━━━━━━━━━━━━━━━━━━",
+        `*Pedido:* ${data}`,
+        `*PIN MOTORIZADO:* ${pin}`,
+        `*Cliente:* ${order.customer}`,
+        `*MONTO A COBRAR AL RECIBIR:* ${money(order.total)}`,
+        `*Método indicado:* ${order.payment || "Confirmar con el cliente"}`,
+        "",
+        "*🔗 INICIA EL DESPACHO AQUÍ (ver dirección y navegar):*",
+        url.toString(),
+        "━━━━━━━━━━━━━━━━━━━━",
+        `Abre el enlace e ingresa el PIN ${pin}. Al llegar a cocina, presiona "Pedido recogido (en camino al cliente)". Al entregar, presiona "Confirmar entrega al cliente". ¡Gracias!`,
       ].join("\n");
       setPreparedCourierDispatches((current) => ({
         ...current,
-        [orderId]: { code: data, url: url.toString(), message },
+        [orderId]: { code: data, pin, url: url.toString(), message },
       }));
       setOrderRefreshVersion((version) => version + 1);
       notify(`Enlace privado generado para el pedido ${data}.`);
@@ -2594,26 +2978,28 @@ export default function App() {
     }
 
     try {
-      if (imageFile instanceof File && imageFile.size > 0) {
-        if (!imageFile.type.startsWith("image/")) {
-          setImageError("Selecciona un archivo de imagen válido.");
+      if (imageFile instanceof File && imageFile.name) {
+        if (!isAllowedProductImage(imageFile)) {
+          setImageError("Usa una imagen JPG, PNG o WebP de máximo 5 MB.");
           return;
         }
         if (supabase) {
-          uploadedImagePath = `products/${crypto.randomUUID()}`;
-          const { error } = await supabase.storage
-            .from("product-images")
-            .upload(uploadedImagePath, imageFile, {
-              cacheControl: "3600",
-              contentType: imageFile.type,
-              upsert: false,
-            });
+          const imageForm = new FormData();
+          imageForm.set("image", imageFile);
+          const { data, error } = await supabase.functions.invoke("product-images", {
+            body: imageForm,
+          });
           if (error) {
             setImageError(`No se pudo subir la imagen: ${error.message}`);
             return;
           }
-          image = supabase.storage.from("product-images").getPublicUrl(uploadedImagePath)
-            .data.publicUrl;
+          const uploadedPath = data?.path;
+          if (typeof uploadedPath !== "string" || !uploadedPath) {
+            setImageError("La función de imágenes devolvió una respuesta no válida.");
+            return;
+          }
+          uploadedImagePath = uploadedPath;
+          image = supabase.storage.from("product-images").getPublicUrl(uploadedPath).data.publicUrl;
         } else {
           image = await readImageAsDataUrl(imageFile);
         }
@@ -2900,9 +3286,9 @@ export default function App() {
                   name="password"
                   type="password"
                   required
-                  minLength={8}
+                  minLength={12}
                   autoComplete="new-password"
-                  placeholder="Mínimo 8 caracteres"
+                  placeholder="Mínimo 12 caracteres, con letras y números"
                 />
               </label>
               <label>
@@ -2911,7 +3297,7 @@ export default function App() {
                   name="password_confirmation"
                   type="password"
                   required
-                  minLength={8}
+                  minLength={12}
                   autoComplete="new-password"
                   placeholder="Repite tu contraseña"
                 />
@@ -3062,9 +3448,11 @@ export default function App() {
                       name="password"
                       type="password"
                       required
-                      minLength={isSignupPage ? 8 : undefined}
+                      minLength={isSignupPage ? 12 : undefined}
                       autoComplete={isSignupPage ? "new-password" : "current-password"}
-                      placeholder={isSignupPage ? "Mínimo 8 caracteres" : "Tu contraseña"}
+                      placeholder={
+                        isSignupPage ? "Mínimo 12 caracteres, con letras y números" : "Tu contraseña"
+                      }
                     />
                   </label>
                   {loginError && (
@@ -3706,6 +4094,12 @@ export default function App() {
                                             Código del pedido:{" "}
                                             <strong>
                                               {preparedCourierDispatches[order.id].code}
+                                            </strong>
+                                          </p>
+                                          <p>
+                                            PIN del motorizado:{" "}
+                                            <strong>
+                                              {preparedCourierDispatches[order.id].pin}
                                             </strong>
                                           </p>
                                           <a
@@ -4757,15 +5151,15 @@ export default function App() {
                         <input
                           type="file"
                           name="image"
-                          accept="image/*"
+                          accept=".jpg,.jpeg,.png,.webp,image/jpeg,image/png,image/webp"
                           required={!editing}
                           onChange={async (event) => {
                             const file = event.currentTarget.files?.[0];
                             setImageError("");
                             if (!file) return;
-                            if (!file.type.startsWith("image/")) {
+                            if (!isAllowedProductImage(file)) {
                               setImagePreview(null);
-                              setImageError("Selecciona un archivo de imagen válido.");
+                              setImageError("Usa una imagen JPG, PNG o WebP de máximo 5 MB.");
                               event.currentTarget.value = "";
                               return;
                             }

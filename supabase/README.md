@@ -4,7 +4,7 @@
 
 1. En Google Cloud Console, crea un cliente OAuth de tipo **Web application**.
 2. Copia el **Client ID** y el **Client secret** que Google genera. En Supabase, abre **Authentication → Sign In / Providers → Google**, habilita Google y pega esos valores. Supabase muestra el callback URL de tu proyecto, normalmente `https://<project-ref>.supabase.co/auth/v1/callback`; añádelo en Google Cloud como **Authorized redirect URI**.
-3. En Supabase, abre **Authentication → URL Configuration** y establece como **Site URL** el origen de la aplicación. Añade a **Redirect URLs** cada origen utilizado, por ejemplo `http://localhost:8443/**` y `https://tu-dominio/**`.
+3. En Supabase, abre **Authentication → URL Configuration** y establece como **Site URL** el origen de producción. Añade a **Redirect URLs** solo los orígenes exactos utilizados, por ejemplo `https://brasseros.vercel.app` y, para desarrollo, `http://localhost:8443`. La app vuelve al origen actual; evita comodines amplios.
 4. En **Project Settings → API**, copia el Project URL y la clave pública `anon`/`publishable` al archivo `.env` de la raíz:
 
    ```dotenv
@@ -15,6 +15,12 @@
 5. Guarda `.env` y reinicia el servidor de desarrollo. Abre la app, pulsa **Continuar con Google** y acepta la cuenta.
 
 El Client ID y el Client secret de Google se configuran en Supabase, no en el frontend. Nunca pongas el `client secret` de Google ni la clave `service_role` en `.env` o en código de navegador. `.env` está excluido de Git; comparte solo `.env.example`.
+
+## Endurecimiento de autenticación y despliegue
+
+`supabase/config.jsonc` endurece los valores predeterminados del entorno local: contraseñas de al menos 12 caracteres con letras y números, confirmación de correo, reautenticación para cambiar la contraseña, límite de intentos de inicio/registro y sesiones con expiración por tiempo e inactividad. Estos valores **no actualizan el proyecto alojado**. En el Dashboard de Supabase configura también una longitud mínima de 12, requisitos de letras y números, confirmación de correo (configura SMTP primero), límites de solicitudes razonables y expiración de sesión. **No habilites CAPTCHA todavía:** la app aún no genera ni envía el token CAPTCHA a Supabase; primero hay que integrarlo en el frontend. Activa la verificación de correo antes de permitir que usuarios nuevos entren. Mantén las URL de redirección de Auth limitadas a los orígenes reales, por ejemplo `https://brasseros.vercel.app` y, solo para desarrollo, `http://localhost:8443`; evita comodines amplios.
+
+El archivo [`vercel.json`](../vercel.json) define CSP y cabeceras HTTP defensivas para la aplicación desplegada. Si agregas otro proveedor externo, revisa y amplía solo las directivas CSP necesarias. Los valores `VITE_` son públicos; nunca pongas secretos de servidor en ellos.
 
 ## Google Maps y ubicación GPS
 
@@ -47,6 +53,8 @@ Los pedidos de delivery requieren que el cliente comparta su ubicación GPS. La 
    ```
 
 La función requiere una sesión de cliente y usa `SUPABASE_SERVICE_ROLE_KEY` solo en el servidor para registrar el pedido; Supabase la proporciona automáticamente. Nunca incluyas esa clave ni `GOOGLE_ROUTES_API_KEY` en Vercel, `.env`, código del navegador o Git. La key de Maps Embed configurada como `VITE_GOOGLE_MAPS_API_KEY` es independiente y no sirve para cotizar rutas. Configura las mismas variables secretas y despliega la función en cada proyecto de Supabase utilizado.
+
+El despacho de motorizado externo usa un PIN de cuatro dígitos, cuyo hash se guarda junto al enlace privado. Los RPCs `courier_get_delivery_manifest_by_token` y `courier_update_delivery_status` validan el enlace y el PIN antes de revelar los datos del pedido o cambiar su estado. Estos cambios están incluidos en el `schema.sql`; ejecútalo antes de desplegar la nueva versión del frontend.
 
 ## Registro y panel gerente
 
@@ -82,6 +90,18 @@ Para una instalación nueva, ejecuta [`schema.sql`](./schema.sql) en **SQL Edito
 
 Si ejecutaste una versión anterior de `schema.sql`, ejecuta [`manager-role-migration.sql`](./manager-role-migration.sql) si tu esquema aún no tiene el rol gerente, [`delivery-role-migration.sql`](./delivery-role-migration.sql) si aún no tiene el rol repartidor y [`pickup-status-migration.sql`](./pickup-status-migration.sql) para agregar el estado de recojo. Ejecuta cada migración **por separado** en SQL Editor y espera a que termine antes de ejecutar el `schema.sql` actualizado. PostgreSQL debe confirmar los nuevos valores del enum antes de que las funciones del esquema los utilicen.
 
+Si la app muestra `Could not find the function public.staff_create_courier_delivery_link(...) in the schema cache`, ejecuta el `schema.sql` completo y actualizado en el SQL Editor del proyecto Supabase conectado a la app. El esquema crea la función con los argumentos `p_order_id`, `p_token_hash` y `p_pin_hash`, y al final solicita la recarga de la caché de PostgREST. Para verificar que quedó creada:
+
+```sql
+select pg_get_function_arguments(p.oid)
+from pg_proc as p
+join pg_namespace as n on n.oid = p.pronamespace
+where n.nspname = 'public'
+  and p.proname = 'staff_create_courier_delivery_link';
+```
+
+El resultado debe mostrar `p_order_id bigint, p_token_hash text, p_pin_hash text`. Si no devuelve filas, confirma que ejecutaste el esquema en el mismo proyecto Supabase cuyo URL usa la app.
+
 ## Catálogo, pedidos y caja
 
 Ejecuta el `schema.sql` actualizado en SQL Editor antes de usar estas funciones. Además de las tablas, el esquema crea el bucket `product-images`, agrega el stock opcional de productos y las funciones seguras para crear pedidos, avanzar sus estados y cerrar caja. Si actualizas un proyecto existente, vuelve a ejecutar el esquema actualizado después de las migraciones indicadas arriba.
@@ -90,7 +110,13 @@ Configura `VITE_SUPABASE_URL` y `VITE_SUPABASE_ANON_KEY` en `.env` para desarrol
 
 Con el esquema aplicado:
 
-- Administración puede crear, editar y eliminar productos; las imágenes se suben al bucket público `product-images`. El stock vacío significa que no se controla inventario.
+- Administración puede crear, editar y eliminar productos. Las imágenes JPG, PNG y WebP de hasta 5 MB se validan en `product-images` antes de guardarse; la escritura se hace mediante la Edge Function y Storage no permite cargas directas desde el navegador. El borrado sigue restringido a administradores; las URL públicas de imágenes son accesibles a cualquier persona.
+
+Para habilitar la validación de firma de archivo, ejecuta el `schema.sql` actualizado y despliega la función:
+
+```sh
+supabase functions deploy product-images
+```
 - Las imágenes predeterminadas se sirven desde `public` como WebP y se incluyen directamente en Git, sin Git LFS, para que Vercel pueda publicarlas; las imágenes personalizadas usan el bucket público y muestran una imagen local de respaldo si su URL no carga.
 - Los clientes autenticados pueden crear pedidos con un celular de 9 dígitos. Para delivery, la dirección, la referencia y la ubicación GPS son obligatorias; el servidor calcula el costo por ruta y la base de datos valida el precio y el stock. El recojo no cobra envío.
 - Caja y administración pueden aceptar pedidos, gestionar recojos y registrar cierres. Para delivery, Caja puede crear un enlace privado para el motorizado; este marca la recogida y la entrega desde su página.
