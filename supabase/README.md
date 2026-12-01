@@ -112,9 +112,9 @@ Configura `VITE_SUPABASE_URL` y `VITE_SUPABASE_ANON_KEY` en `.env` para desarrol
 
 Con el esquema aplicado:
 
-- Administración puede crear, editar y eliminar productos. Las imágenes JPG, PNG y WebP de hasta 5 MB se validan en `product-images` antes de guardarse; la escritura se hace mediante la Edge Function y Storage no permite cargas directas desde el navegador. El borrado sigue restringido a administradores; las URL públicas de imágenes son accesibles a cualquier persona.
+- Administración puede crear, editar y eliminar productos. Las imágenes JPG, PNG y WebP se convierten en el navegador a WebP, se redimensionan como máximo a 1600 px y se comprimen intentando quedar en 350 KB; la Edge Function solo acepta WebP válido de hasta 5 MB y Storage no permite cargas directas desde el navegador. El borrado sigue restringido a administradores; las URL públicas de imágenes son accesibles a cualquier persona.
 
-Para habilitar la validación de firma de archivo, ejecuta el `schema.sql` actualizado y despliega la función:
+Para aplicar la validación y aceptar solo imágenes WebP, despliega la función actualizada:
 
 ```sh
 supabase functions deploy product-images

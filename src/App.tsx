@@ -6,6 +6,7 @@ import { Capacitor } from "@capacitor/core";
 import { Geolocation } from "@capacitor/geolocation";
 import type { User as SupabaseAuthUser } from "@supabase/supabase-js";
 import { isSupabaseConfigured, supabase } from "./lib/supabase";
+import { optimizeProductImageToWebp } from "./lib/optimize-product-image";
 import GoogleMapLocation from "./components/GoogleMapLocation";
 import type { Coordinates } from "./components/GoogleMapLocation";
 
@@ -2983,9 +2984,10 @@ export default function App() {
           setImageError("Usa una imagen JPG, PNG o WebP de máximo 5 MB.");
           return;
         }
+        const optimizedImage = await optimizeProductImageToWebp(imageFile);
         if (supabase) {
           const imageForm = new FormData();
-          imageForm.set("image", imageFile);
+          imageForm.set("image", optimizedImage, optimizedImage.name);
           const { data, error } = await supabase.functions.invoke("product-images", {
             body: imageForm,
           });
@@ -3001,7 +3003,7 @@ export default function App() {
           uploadedImagePath = uploadedPath;
           image = supabase.storage.from("product-images").getPublicUrl(uploadedPath).data.publicUrl;
         } else {
-          image = await readImageAsDataUrl(imageFile);
+          image = await readImageAsDataUrl(optimizedImage);
         }
       }
 

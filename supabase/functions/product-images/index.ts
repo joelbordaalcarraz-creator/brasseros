@@ -8,11 +8,6 @@ const allowedOrigins = new Set(
     .map((origin) => origin.trim())
     .filter(Boolean),
 );
-const mimeExtensions: Record<string, string> = {
-  "image/jpeg": "jpg",
-  "image/png": "png",
-  "image/webp": "webp",
-};
 
 function response(body: Record<string, string>, status: number, origin: string): Response {
   return new Response(JSON.stringify(body), {
@@ -27,31 +22,12 @@ function response(body: Record<string, string>, status: number, origin: string):
   });
 }
 
-function hasExpectedSignature(bytes: Uint8Array, mimeType: string): boolean {
-  if (mimeType === "image/jpeg") {
-    return bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff;
-  }
-  if (mimeType === "image/png") {
-    return (
-      bytes.length >= 8 &&
-      bytes[0] === 0x89 &&
-      bytes[1] === 0x50 &&
-      bytes[2] === 0x4e &&
-      bytes[3] === 0x47 &&
-      bytes[4] === 0x0d &&
-      bytes[5] === 0x0a &&
-      bytes[6] === 0x1a &&
-      bytes[7] === 0x0a
-    );
-  }
-  if (mimeType === "image/webp") {
-    return (
-      bytes.length >= 12 &&
-      String.fromCharCode(...bytes.slice(0, 4)) === "RIFF" &&
-      String.fromCharCode(...bytes.slice(8, 12)) === "WEBP"
-    );
-  }
-  return false;
+function hasExpectedSignature(bytes: Uint8Array): boolean {
+  return (
+    bytes.length >= 12 &&
+    String.fromCharCode(...bytes.slice(0, 4)) === "RIFF" &&
+    String.fromCharCode(...bytes.slice(8, 12)) === "WEBP"
+  );
 }
 
 Deno.serve(async (request) => {
@@ -134,13 +110,12 @@ Deno.serve(async (request) => {
     return response({ error: "La imagen supera el límite de 5 MB." }, 413, origin);
   }
 
-  const extension = mimeExtensions[file.type];
-  if (!extension) {
-    return response({ error: "Solo se permiten imágenes JPG, PNG o WebP." }, 415, origin);
+  if (file.type !== "image/webp") {
+    return response({ error: "La imagen debe estar convertida a WebP antes de subirla." }, 415, origin);
   }
 
   const bytes = new Uint8Array(await file.arrayBuffer());
-  if (!hasExpectedSignature(bytes, file.type)) {
+  if (!hasExpectedSignature(bytes)) {
     return response(
       { error: "El contenido no coincide con el tipo de imagen declarado." },
       415,
@@ -151,7 +126,7 @@ Deno.serve(async (request) => {
   const adminClient = createClient(supabaseUrl, serviceRoleKey, {
     auth: { autoRefreshToken: false, persistSession: false },
   });
-  const path = `products/${crypto.randomUUID()}.${extension}`;
+  const path = `products/${crypto.randomUUID()}.webp`;
   const { error: uploadError } = await adminClient.storage.from(bucket).upload(path, bytes, {
     cacheControl: "3600",
     contentType: file.type,
