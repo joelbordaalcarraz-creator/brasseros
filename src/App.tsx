@@ -1047,95 +1047,101 @@ function LegalPage({ page }: { page: "terms" | "privacy" }) {
       <div className="login-shell legal-shell">
         <section className="login-panel legal-panel">
           <a className="legal-brand" href="#/" aria-label="Volver a iniciar sesión">
-            <span className="login-panel-icon">
-              <Icon name="flame" size={27} />
-            </span>
-            <span className="eyebrow">BRASSEROS</span>
+            <img
+              className="legal-brand-logo"
+              src="/brasseros/logo-transparent.png"
+              alt="Brasseros"
+            />
           </a>
           <span className="eyebrow">INFORMACIÓN PARA CLIENTES</span>
           <h2>{isTerms ? "Términos y condiciones" : "Política de privacidad"}</h2>
-          <p className="legal-updated">Última actualización: 26 de noviembre de 2026</p>
+          <p className="legal-updated">Última actualización: 3 de diciembre de 2026</p>
 
           {isTerms ? (
             <div className="legal-copy">
               <p>
-                Estos términos describen el uso de la aplicación Brasseros para consultar el menú,
-                crear una cuenta y preparar pedidos.
+                Estos términos regulan el acceso y uso de Brasseros para consultar el menú, crear
+                una cuenta y solicitar pedidos. Al utilizar la aplicación, aceptas estas condiciones.
               </p>
               <h3>Cuenta y acceso</h3>
               <p>
-                Proporciona datos correctos y mantén protegidas tus credenciales. Cada persona es
-                responsable del uso que se haga desde su cuenta. Los permisos de Caja,
-                Administración y Gerencia son asignados por el negocio.
+                Proporciona información correcta y actualizada, y mantén protegidas tus credenciales.
+                Eres responsable de la actividad realizada desde tu cuenta y debes avisar al negocio
+                si sospechas que otra persona accedió a ella. Los permisos de Caja, Administración,
+                Gerencia y reparto son asignados por el negocio.
               </p>
               <h3>Menú, precios y pedidos</h3>
               <p>
-                Los productos y precios que aparecen pueden cambiar. Un pedido solo se considera
-                confirmado cuando el negocio lo acepta.{" "}
-                {isSupabaseConfigured
-                  ? "Los pedidos se registran en la base de datos para que el personal los gestione. Esta aplicación no procesa cobros en línea."
-                  : "La selección de productos es una demostración local: no se envía un pedido real ni se procesa un cobro."}
+                La disponibilidad de productos y los precios pueden cambiar. Enviar una solicitud no
+                significa que el pedido haya sido aceptado: el negocio debe confirmarlo. En la
+                versión conectada, los pedidos se registran para que el personal los gestione; en
+                modo de demostración, la selección se guarda localmente y no genera un pedido real.
               </p>
-              <h3>Uso adecuado</h3>
+              <h3>Delivery, ubicación y pago</h3>
               <p>
-                No intentes acceder a cuentas ajenas, evadir los permisos asignados ni interferir
-                con el funcionamiento de la aplicación.
+                Para cotizar un delivery, la aplicación puede solicitar la dirección y ubicación del
+                destino. Google Routes calcula la distancia por calles y la tarifa con las
+                coordenadas proporcionadas; revisa los datos y el costo mostrados antes de enviar el
+                pedido. La ubicación del repartidor se comparte cuando este inicia el seguimiento
+                desde su panel. Esta versión no procesa pagos en línea ni datos de tarjetas; coordina
+                el pago con el negocio.
               </p>
               <h3>Disponibilidad y cambios</h3>
               <p>
-                La aplicación puede modificarse o dejar de estar disponible durante tareas de
-                mantenimiento. Estos términos podrán actualizarse; la versión vigente estará
-                publicada en esta página.
+                La aplicación, el menú y sus funciones pueden cambiar o no estar disponibles durante
+                tareas de mantenimiento. Estos términos pueden actualizarse; la versión vigente y
+                su fecha de actualización se publican en esta página.
+              </p>
+              <h3>Consultas</h3>
+              <p>
+                Para consultas sobre pedidos o estas condiciones, comunícate con el negocio por sus
+                canales de atención.
               </p>
             </div>
           ) : (
             <div className="legal-copy">
               <p>
-                Esta política explica qué información utiliza Brasseros al iniciar sesión y navegar
-                por esta versión de la aplicación.
+                Esta política explica qué información utiliza Brasseros para administrar cuentas,
+                registrar pedidos y coordinar entregas.
               </p>
-              <h3>Información de cuenta</h3>
+              <h3>Información que utilizamos</h3>
               <p>
-                Para registrarte podemos recibir tu nombre y correo electrónico. Si ingresas con
-                Google, Supabase Auth recibe los datos básicos autorizados por tu cuenta de Google.
-                La contraseña es gestionada por Supabase Auth y no se guarda en el código de la
-                aplicación.
+                Según las funciones que utilices, podemos tratar tu nombre, correo electrónico,
+                teléfono, dirección, referencia de entrega, productos y cantidades del pedido,
+                instrucciones, método de pago seleccionado y datos de la operación. Al iniciar
+                sesión con Google, se reciben los datos básicos que autorizas. Supabase Auth
+                gestiona la contraseña; la aplicación no la guarda en su código.
               </p>
-              <h3>Datos guardados en este dispositivo</h3>
+              <h3>Uso y almacenamiento</h3>
               <p>
                 {isSupabaseConfigured
-                  ? "Los datos del perfil y los pedidos se guardan en la base de datos del negocio y se asocian a tu cuenta. El personal autorizado puede consultar la información necesaria para preparar y entregar el pedido."
-                  : "Los datos del perfil que ingresas, como teléfono, dirección y referencia, y los pedidos de demostración se guardan localmente en este navegador y no se comparten entre dispositivos."}
+                  ? "Los datos de perfil y pedidos se guardan en los servicios de Supabase utilizados por el negocio y se asocian a tu cuenta cuando corresponde. Se utilizan para administrar el acceso, preparar pedidos, calcular el delivery y coordinar la entrega; el personal autorizado puede acceder a la información que necesita para esas tareas."
+                  : "En modo de demostración, los datos de perfil y los pedidos de prueba se guardan en el almacenamiento local de este navegador y no se sincronizan entre dispositivos. Puedes eliminarlos limpiando los datos del sitio en el navegador."}
               </p>
-              <h3>Dirección y entrega</h3>
+              <h3>Ubicación y seguimiento</h3>
               <p>
-                La dirección de cada pedido se protege por separado. En pedidos conectados a
-                Supabase pueden consultarla el cliente dueño del pedido y quien tenga el enlace
-                privado del motorizado; Caja y Administración no reciben esa dirección en su panel.
-                Cualquier persona a quien se reenvíe el enlace podrá usarlo hasta que el pedido se
-                marque como entregado.
+                Para cotizar y completar pedidos de delivery conectados, la aplicación puede
+                solicitar la ubicación del destino. Las coordenadas se envían a Google Routes para
+                calcular la ruta y el costo, y se guardan con el pedido para facilitar la entrega.
+                El repartidor comparte su ubicación mientras activa el seguimiento; esta puede
+                mostrarse al cliente y al personal autorizado del pedido. La última ubicación del
+                repartidor se elimina cuando el pedido se entrega o se reasigna.
               </p>
-              <h3>Ubicación GPS</h3>
+              <h3>Acceso y proveedores</h3>
               <p>
-                Para pedidos de delivery conectados a Supabase, la ubicación GPS es obligatoria:
-                Google Routes recibe las coordenadas para calcular la distancia por calles y el
-                costo del envío, y el punto se guarda con el pedido para facilitar la entrega. El
-                repartidor solo comparte su ubicación cuando inicia el seguimiento desde su panel;
-                el cliente y el personal autorizado pueden verla en el pedido asignado. La última
-                ubicación del repartidor se elimina cuando el pedido se entrega o se reasigna.
+                La dirección y los detalles de entrega se muestran a quienes gestionan el pedido y
+                al repartidor asignado mediante su enlace privado y PIN. Mantén ambos reservados:
+                quien los tenga puede consultar la información disponible hasta que el pedido se
+                marque como entregado. Supabase presta servicios de autenticación y almacenamiento;
+                Google interviene al iniciar sesión con Google, calcular rutas o mostrar mapas.
               </p>
-              <h3>Uso, proveedores y seguridad</h3>
+              <h3>Conservación y control de tus datos</h3>
               <p>
-                La información se utiliza para permitir el acceso y mostrar las funciones de la
-                aplicación. Supabase presta el servicio de autenticación y almacenamiento; Google
-                interviene cuando eliges iniciar sesión con Google o mostrar una ubicación en Maps.
-                No ingreses números completos de tarjeta: esta versión no procesa pagos.
-              </p>
-              <h3>Control de tus datos</h3>
-              <p>
-                Puedes borrar los datos locales limpiando el almacenamiento del navegador. Para
-                solicitar cambios o eliminación de tu cuenta de autenticación, contacta al
-                responsable del proyecto Brasseros.
+                La información se conserva mientras sea necesaria para administrar la cuenta, los
+                pedidos y la entrega, además de atender las obligaciones que correspondan. Puedes
+                solicitar acceso, corrección o eliminación de tus datos y de tu cuenta contactando
+                al negocio por sus canales de atención; podrían pedirte verificar tu identidad.
+                Esta versión no procesa pagos en línea: no ingreses números completos de tarjeta.
               </p>
             </div>
           )}
@@ -3558,11 +3564,12 @@ export default function App() {
       <main className="login-page">
         <div className="login-shell">
           <section className="login-panel">
-            <div className="login-panel-icon" role="img" aria-label="Logotipo de Brasseros">
-              <Icon name="flame" size={28} />
-            </div>
-            <span className="eyebrow">BIENVENIDO A BRASSEROS</span>
-            <h2>{isSignupPage ? "Crea tu cuenta" : "Inicia sesión"}</h2>
+            <img
+              className="login-logo"
+              src="/brasseros/logo-transparent.png"
+              alt="Brasseros, pollos a parrillas"
+            />
+            {isSignupPage && <h2>Crea tu cuenta</h2>}
             <p className="modal-description">
               {isSignupPage
                 ? "Regístrate para guardar tus datos y realizar pedidos."
@@ -3630,6 +3637,18 @@ export default function App() {
                     {authSubmitting ? "Un momento..." : isSignupPage ? "Crear cuenta" : "Ingresar"}
                     {!authSubmitting && <Icon name="arrow" size={17} />}
                   </button>
+                  <p className="auth-account-switch">
+                    <span>{isSignupPage ? "¿Ya tienes cuenta?" : "¿Aún no tienes cuenta?"}</span>
+                    <a
+                      href={isSignupPage ? authPageRoutes.login : authPageRoutes.signup}
+                      onClick={() => {
+                        setLoginError("");
+                        setAuthMessage("");
+                      }}
+                    >
+                      {isSignupPage ? "Iniciar sesión" : "Crear cuenta"}
+                    </a>
+                  </p>
                   {!isSignupPage && (
                     <button
                       className="forgot-account-link"
@@ -3722,18 +3741,20 @@ export default function App() {
               </div>
             )}
             <nav className="auth-page-links" aria-label="Cuenta y documentos legales">
-              <p>
-                <span>{isSignupPage ? "¿Ya tienes cuenta?" : "¿Aún no tienes cuenta?"}</span>
-                <a
-                  href={isSignupPage ? authPageRoutes.login : authPageRoutes.signup}
-                  onClick={() => {
-                    setLoginError("");
-                    setAuthMessage("");
-                  }}
-                >
-                  {isSignupPage ? "Iniciar sesión" : "Crear cuenta"}
-                </a>
-              </p>
+              {!isSupabaseConfigured && (
+                <p>
+                  <span>{isSignupPage ? "¿Ya tienes cuenta?" : "¿Aún no tienes cuenta?"}</span>
+                  <a
+                    href={isSignupPage ? authPageRoutes.login : authPageRoutes.signup}
+                    onClick={() => {
+                      setLoginError("");
+                      setAuthMessage("");
+                    }}
+                  >
+                    {isSignupPage ? "Iniciar sesión" : "Crear cuenta"}
+                  </a>
+                </p>
+              )}
               <div className="auth-legal-links">
                 <a href={authPageRoutes.terms}>Términos y condiciones</a>
                 <span aria-hidden="true">·</span>
