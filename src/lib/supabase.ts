@@ -10,6 +10,7 @@ export const supabase =
     ? createClient(supabaseUrl, supabaseAnonKey, {
         auth: {
           storage: window.sessionStorage,
+          flowType: "pkce",
         },
       })
     : null;

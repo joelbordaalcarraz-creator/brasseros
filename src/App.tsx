@@ -980,7 +980,7 @@ function createCourierToken(): string {
 function createCourierPin(): string {
   const random = new Uint32Array(1);
   window.crypto.getRandomValues(random);
-  return String(random[0] % 10000).padStart(4, "0");
+  return String(random[0] % 1000000).padStart(6, "0");
 }
 
 async function hashCourierToken(token: string): Promise<string> {
@@ -1207,7 +1207,9 @@ function ExternalCourierDeliveryPage({ token }: { token: string }) {
 
         const row = Array.isArray(data) ? data[0] : null;
         if (!isCourierLinkOrder(row)) {
-          setError("El PIN no es válido o este enlace ya fue cerrado.");
+          setError(
+            "El PIN no es válido, el enlace ya fue cerrado o se bloqueó temporalmente. Si alcanzaste el límite, espera 15 minutos.",
+          );
           setSubmittedPin(null);
           return;
         }
@@ -1232,8 +1234,8 @@ function ExternalCourierDeliveryPage({ token }: { token: string }) {
   function submitCourierPin(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const enteredPin = pin.trim();
-    if (!/^\d{4}$/.test(enteredPin)) {
-      setError("Ingresa el PIN de 4 dígitos que recibiste por WhatsApp.");
+    if (!/^(?:\d{4}|\d{6})$/.test(enteredPin)) {
+      setError("Ingresa el PIN numérico que recibiste.");
       return;
     }
     setError("");
@@ -1252,13 +1254,17 @@ function ExternalCourierDeliveryPage({ token }: { token: string }) {
         hashCourierToken(token),
         hashCourierToken(pinToVerify),
       ]);
-      const { error: requestError } = await supabase.rpc("courier_update_delivery_status", {
+      const { data, error: requestError } = await supabase.rpc("courier_update_delivery_status", {
         p_token_hash: tokenHash,
         p_pin_hash: pinHash,
         p_status: nextStatus,
       });
       if (requestError) {
         setError(`No se pudo actualizar el pedido: ${requestError.message}`);
+        return;
+      }
+      if (data !== nextStatus) {
+        setError("El PIN no es válido o el enlace está bloqueado temporalmente.");
         return;
       }
 
@@ -1309,7 +1315,7 @@ function ExternalCourierDeliveryPage({ token }: { token: string }) {
             </span>
             <span className="courier-link-success-label">ACCESO AL DESPACHO</span>
             <h1 id="courier-link-title">Ingresa tu PIN</h1>
-            <p>Escribe el PIN de 4 dígitos enviado por WhatsApp para ver el pedido.</p>
+            <p>Escribe el PIN que recibiste para ver el pedido.</p>
             <form onSubmit={submitCourierPin}>
               <label htmlFor="courier-pin">PIN de motorizado</label>
               <input
@@ -1318,15 +1324,15 @@ function ExternalCourierDeliveryPage({ token }: { token: string }) {
                 type="text"
                 inputMode="numeric"
                 autoComplete="one-time-code"
-                pattern="[0-9]{4}"
-                maxLength={4}
+                pattern="([0-9]{4}|[0-9]{6})"
+                maxLength={6}
                 required
                 value={pin}
                 onChange={(event) => {
-                  setPin(event.currentTarget.value.replace(/\D/g, "").slice(0, 4));
+                  setPin(event.currentTarget.value.replace(/\D/g, "").slice(0, 6));
                   setError("");
                 }}
-                placeholder="0000"
+                placeholder="000000"
               />
               {error && (
                 <p className="courier-link-expired-message" role="alert">
@@ -1658,8 +1664,6 @@ export default function App() {
 
       try {
         const fragment = new URLSearchParams(callbackUrl.hash.replace(/^#/, ""));
-        const accessToken = fragment.get("access_token");
-        const refreshToken = fragment.get("refresh_token");
         const authorizationCode = callbackUrl.searchParams.get("code");
         const providerError =
           callbackUrl.searchParams.get("error_description") ??
@@ -1669,22 +1673,12 @@ export default function App() {
           throw new Error(providerError);
         }
 
-        let authError: Error | null = null;
-        if (accessToken && refreshToken) {
-          const { error } = await authClient.auth.setSession({
-            access_token: accessToken,
-            refresh_token: refreshToken,
-          });
-          authError = error;
-          if (fragment.get("type") === "recovery") setPasswordRecoveryActive(true);
-        } else if (authorizationCode) {
-          const { error } = await authClient.auth.exchangeCodeForSession(authorizationCode);
-          authError = error;
-        } else {
-          throw new Error("El enlace de autenticación no contiene una sesión válida.");
+        if (!authorizationCode) {
+          throw new Error("El enlace de autenticación no contiene un código PKCE válido.");
         }
 
-        if (authError) throw authError;
+        const { error } = await authClient.auth.exchangeCodeForSession(authorizationCode);
+        if (error) throw error;
         if (active) setLoginError("");
       } catch (error) {
         if (active) {
@@ -2849,13 +2843,22 @@ export default function App() {
     }
 
     setLoginError("");
-    setGoogleLoginLoading(true);
     const isNative = Capacitor.isNativePlatform();
+    if (/Android/i.test(navigator.userAgent) && !isNative) {
+      setLoginError(
+        "Para iniciar sesión con Google en Android, abre la aplicación Brasseros instalada.",
+      );
+      return;
+    }
+
+    setGoogleLoginLoading(true);
+    const redirectTo = isNative ? nativeAuthRedirectUrl : window.location.origin;
     try {
       const { data, error } = await client.auth.signInWithOAuth({
         provider: "google",
         options: {
-          redirectTo: getAuthRedirectUrl(),
+          redirectTo,
+          queryParams: { prompt: "select_account" },
           ...(isNative ? { skipBrowserRedirect: true } : {}),
         },
       });
@@ -2863,6 +2866,12 @@ export default function App() {
       if (isNative) {
         if (!data.url) {
           throw new Error("Supabase no devolvió la URL para iniciar sesión.");
+        }
+        const requestedRedirect = new URL(data.url).searchParams.get("redirect_to");
+        if (requestedRedirect !== nativeAuthRedirectUrl) {
+          throw new Error(
+            "Supabase no configuró el retorno a Brasseros. Revisa la URI nativa en Redirect URLs del proyecto conectado.",
+          );
         }
         await Browser.open({ url: data.url });
         setGoogleLoginLoading(false);
@@ -3053,7 +3062,6 @@ export default function App() {
         "*🔶 DESPACHO DE DELIVERY — BRASSEROS*",
         "━━━━━━━━━━━━━━━━━━━━",
         `*Pedido:* ${data}`,
-        `*PIN MOTORIZADO:* ${pin}`,
         `*Cliente:* ${order.customer}`,
         `*MONTO A COBRAR AL RECIBIR:* ${money(order.total)}`,
         `*Método indicado:* ${order.payment || "Confirmar con el cliente"}`,
@@ -3061,7 +3069,8 @@ export default function App() {
         "*🔗 INICIA EL DESPACHO AQUÍ (ver dirección y navegar):*",
         url.toString(),
         "━━━━━━━━━━━━━━━━━━━━",
-        `Abre el enlace e ingresa el PIN ${pin}. Al llegar a cocina, presiona "Pedido recogido (en camino al cliente)". Al entregar, presiona "Confirmar entrega al cliente". ¡Gracias!`,
+        "El PIN de acceso se comunicará por separado; no lo reenvíes junto con este enlace.",
+        `Al llegar a cocina, presiona "Pedido recogido (en camino al cliente)". Al entregar, presiona "Confirmar entrega al cliente". ¡Gracias!`,
       ].join("\n");
       setPreparedCourierDispatches((current) => ({
         ...current,
@@ -3570,11 +3579,11 @@ export default function App() {
               alt="Brasseros, pollos a parrillas"
             />
             {isSignupPage && <h2>Crea tu cuenta</h2>}
-            <p className="modal-description">
-              {isSignupPage
-                ? "Regístrate para guardar tus datos y realizar pedidos."
-                : "Ingresa con tu cuenta para explorar la carta y realizar tu pedido."}
-            </p>
+            {isSignupPage && (
+              <p className="modal-description">
+                Regístrate para guardar tus datos y realizar pedidos.
+              </p>
+            )}
             {isSupabaseConfigured ? (
               <>
                 <form onSubmit={submitSupabaseAuth} className="form-stack">
@@ -4298,7 +4307,7 @@ export default function App() {
                                             </strong>
                                           </p>
                                           <p>
-                                            PIN del motorizado:{" "}
+                                            PIN del motorizado (comunícalo por separado):{" "}
                                             <strong>
                                               {preparedCourierDispatches[order.id].pin}
                                             </strong>

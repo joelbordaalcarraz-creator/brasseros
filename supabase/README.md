@@ -15,7 +15,7 @@ Esta consulta liviana puede evitar la pausa por inactividad en proyectos cuyo pl
 
 1. En Google Cloud Console, crea un cliente OAuth de tipo **Web application**.
 2. Copia el **Client ID** y el **Client secret** que Google genera. En Supabase, abre **Authentication → Sign In / Providers → Google**, habilita Google y pega esos valores. Supabase muestra el callback URL de tu proyecto, normalmente `https://<project-ref>.supabase.co/auth/v1/callback`; añádelo en Google Cloud como **Authorized redirect URI**.
-3. En Supabase, abre **Authentication → URL Configuration** y establece como **Site URL** el origen de producción. Añade a **Redirect URLs** solo los orígenes exactos utilizados, por ejemplo `https://brasseros.vercel.app` y, para desarrollo, `http://localhost:8443`. La app vuelve al origen actual; evita comodines amplios.
+3. En **Supabase → Authentication → URL Configuration**, establece como **Site URL** `https://brasseros.vercel.app`. En **Redirect URLs**, añade los orígenes web exactos que uses (`https://brasseros.vercel.app` y, para desarrollo, `http://localhost:8443`) y la URI nativa exacta `com.brasseros.app://auth/callback`. Hazlo en el mismo proyecto cuyo Project URL está en `VITE_SUPABASE_URL`; si no, Supabase puede usar el Site URL de respaldo y dejar el login en la web. Evita comodines amplios. La URI autorizada en Google Cloud debe seguir siendo el callback de Supabase del paso 2, no la URI nativa.
 4. En **Project Settings → API**, copia el Project URL y la clave pública `anon`/`publishable` al archivo `.env` de la raíz:
 
    ```dotenv
@@ -67,11 +67,15 @@ Los pedidos de delivery requieren que el cliente comparta su ubicación GPS. La 
 
 La función requiere una sesión de cliente y usa `SUPABASE_SERVICE_ROLE_KEY` solo en el servidor para registrar el pedido; Supabase la proporciona automáticamente. Nunca incluyas esa clave ni `GOOGLE_ROUTES_API_KEY` en Vercel, `.env`, código del navegador o Git. La key de Maps Embed configurada como `VITE_GOOGLE_MAPS_API_KEY` es independiente y no sirve para cotizar rutas. Configura las mismas variables secretas y despliega la función en cada proyecto de Supabase utilizado.
 
-El despacho de motorizado externo usa un PIN de cuatro dígitos, cuyo hash se guarda junto al enlace privado. Los RPCs `courier_get_delivery_manifest_by_token` y `courier_update_delivery_status` validan el enlace y el PIN antes de revelar los datos del pedido o cambiar su estado. Estos cambios están incluidos en el `schema.sql`; ejecútalo antes de desplegar la nueva versión del frontend.
+Los nuevos despachos externos usan PIN de seis dígitos y lo muestran en Caja para comunicarlo al repartidor por un canal separado del enlace enviado por WhatsApp. Cinco intentos incorrectos bloquean temporalmente el PIN durante 15 minutos. Los PIN de cuatro dígitos de enlaces activos anteriores siguen aceptándose hasta cerrar esos pedidos. Los RPCs `courier_get_delivery_manifest_by_token` y `courier_update_delivery_status` comparten el límite de intentos; también se elimina el RPC anterior que permitía consultar la dirección solo con el token.
+
+Para actualizar un proyecto existente, ejecuta `courier-pin-security-migration.sql` en SQL Editor antes de desplegar el frontend actualizado. Para instalaciones nuevas, estos cambios también están incluidos en `schema.sql`.
 
 ## Registro y panel gerente
 
 En la pantalla de acceso se puede crear una cuenta con nombres, apellidos, correo y contraseña, o continuar con Google. Una cuenta nueva comienza como `customer`; si Supabase tiene activada la confirmación de correo, la persona debe confirmar su dirección antes de iniciar sesión.
+
+La app Android usa PKCE para OAuth y solo intercambia códigos de autorización; no acepta tokens de sesión recibidos en el enlace de retorno. Google abre temporalmente una pestaña del navegador y muestra el selector de cuentas; al terminar debe regresar a Brasseros. Si se queda en `brasseros.vercel.app`, revisa que la URI nativa esté en **Redirect URLs** del mismo proyecto Supabase configurado en el APK. El esquema URI personalizado aún puede ser interceptado por otra app instalada y causar una interrupción del retorno; para eliminar ese riesgo residual, configura Android App Links verificados con el dominio de producción y las huellas SHA-256 de firma antes de migrar el callback.
 
 El panel gerente permite invitar cuentas nuevas como `cashier`, `admin` o `delivery`, o cambiar el rol de una cuenta existente buscándola por correo. La lista muestra las cuentas de Caja, Administración y Reparto.
 
