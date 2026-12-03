@@ -1,10 +1,5 @@
 import { useEffect, useRef, useState } from "react";
 import type { FormEvent, ReactNode, SyntheticEvent } from "react";
-import { App as CapacitorApp } from "@capacitor/app";
-import { Browser } from "@capacitor/browser";
-import { Capacitor } from "@capacitor/core";
-import { Geolocation } from "@capacitor/geolocation";
-import { GoogleSignIn } from "@capawesome/capacitor-google-sign-in";
 import type { User as SupabaseAuthUser } from "@supabase/supabase-js";
 import { isSupabaseConfigured, supabase } from "./lib/supabase";
 import { optimizeProductImageToWebp } from "./lib/optimize-product-image";
@@ -350,8 +345,6 @@ function CategoryIcon({ type }: { type: string }) {
 }
 const money = (n: number) => `S/ ${n.toFixed(2)}`;
 const deliveryMoney = (n: number) => `S/ ${n}`;
-const nativeAuthRedirectUrl = "com.brasseros.app://auth/callback";
-let googleSignInInitialization: Promise<void> | null = null;
 const productImageMimeTypes = new Set(["image/jpeg", "image/png", "image/webp"]);
 const productImageMaxBytes = 5 * 1024 * 1024;
 type Cart = Record<number, number>;
@@ -935,41 +928,10 @@ function readImageAsDataUrl(file: File): Promise<string> {
 }
 
 function getAuthRedirectUrl(): string {
-  return Capacitor.isNativePlatform() ? nativeAuthRedirectUrl : window.location.origin;
-}
-
-async function initializeNativeGoogleSignIn(clientId: string) {
-  if (!googleSignInInitialization) {
-    googleSignInInitialization = GoogleSignIn.initialize({ clientId });
-  }
-  try {
-    await googleSignInInitialization;
-  } catch (error) {
-    googleSignInInitialization = null;
-    throw error;
-  }
-}
-
-function createGoogleNonce(): string {
-  return Array.from(crypto.getRandomValues(new Uint8Array(32)), (byte) =>
-    byte.toString(16).padStart(2, "0"),
-  ).join("");
-}
-
-async function hashGoogleNonce(nonce: string): Promise<string> {
-  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(nonce));
-  return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("");
+  return window.location.origin;
 }
 
 async function getCurrentCoordinates(): Promise<Coordinates> {
-  if (Capacitor.isNativePlatform()) {
-    const position = await Geolocation.getCurrentPosition({
-      enableHighAccuracy: true,
-      maximumAge: 0,
-      timeout: 15000,
-    });
-    return { latitude: position.coords.latitude, longitude: position.coords.longitude };
-  }
   if (!navigator.geolocation) {
     return Promise.reject(new Error("Este navegador no permite obtener la ubicación GPS."));
   }
@@ -1661,89 +1623,6 @@ export default function App() {
     return () => window.removeEventListener("hashchange", syncAuthPage);
   }, []);
 
-  useEffect(() => {
-    const client = supabase;
-    if (!client || !Capacitor.isNativePlatform()) return;
-    const authClient = client;
-
-    let active = true;
-    let removeAppUrlListener: (() => void) | null = null;
-    const processedUrls = new Set<string>();
-
-    async function handleAuthRedirect(rawUrl: string) {
-      if (processedUrls.has(rawUrl)) return;
-      let callbackUrl: URL;
-      try {
-        callbackUrl = new URL(rawUrl);
-      } catch {
-        return;
-      }
-      if (
-        callbackUrl.protocol !== "com.brasseros.app:" ||
-        callbackUrl.hostname !== "auth" ||
-        callbackUrl.pathname !== "/callback"
-      ) {
-        return;
-      }
-      processedUrls.add(rawUrl);
-
-      try {
-        const fragment = new URLSearchParams(callbackUrl.hash.replace(/^#/, ""));
-        const authorizationCode = callbackUrl.searchParams.get("code");
-        const providerError =
-          callbackUrl.searchParams.get("error_description") ??
-          fragment.get("error_description");
-
-        if (providerError) {
-          throw new Error(providerError);
-        }
-
-        if (!authorizationCode) {
-          throw new Error("El enlace de autenticación no contiene un código PKCE válido.");
-        }
-
-        const { error } = await authClient.auth.exchangeCodeForSession(authorizationCode);
-        if (error) throw error;
-        if (active) setLoginError("");
-      } catch (error) {
-        if (active) {
-          const message = error instanceof Error ? error.message : String(error);
-          setLoginError(`No se pudo completar el inicio de sesión: ${message}`);
-        }
-      } finally {
-        if (active) setGoogleLoginLoading(false);
-        await Browser.close().catch((error: unknown) => {
-          console.error("No se pudo cerrar el navegador de autenticación:", error);
-        });
-      }
-    }
-
-    async function registerDeepLinkListener() {
-      const listener = await CapacitorApp.addListener("appUrlOpen", ({ url }) => {
-        void handleAuthRedirect(url);
-      });
-      removeAppUrlListener = () => {
-        void listener.remove().catch((error: unknown) => {
-          console.error("No se pudo quitar el listener de autenticación:", error);
-        });
-      };
-      const launch = await CapacitorApp.getLaunchUrl();
-      if (launch?.url) await handleAuthRedirect(launch.url);
-    }
-
-    void registerDeepLinkListener().catch((error: unknown) => {
-      if (active) {
-        const message = error instanceof Error ? error.message : String(error);
-        setLoginError(`No se pudo preparar el inicio de sesión nativo: ${message}`);
-      }
-    });
-
-    return () => {
-      active = false;
-      removeAppUrlListener?.();
-    };
-  }, []);
-
   function navigateAuthPage(page: AuthPage, preserveMessage = false) {
     if (!preserveMessage) setAuthMessage("");
     setLoginError("");
@@ -2219,16 +2098,13 @@ export default function App() {
       setActiveTrackingOrderId(null);
       return;
     }
-    const isNative = Capacitor.isNativePlatform();
-    if (!isNative && !navigator.geolocation) {
+    if (!navigator.geolocation) {
       setCourierLocationError("Este navegador no permite compartir la ubicación GPS.");
       return;
     }
 
     const client = supabase;
     let active = true;
-    let nativeWatchId: string | null = null;
-    let browserWatchId: number | null = null;
     setCourierLocationError("");
 
     const recordPosition = (coordinates: Coordinates) => {
@@ -2263,61 +2139,25 @@ export default function App() {
       if (active) setCourierLocationError(message);
     };
 
-    if (isNative) {
-      void Geolocation.watchPosition(
-        { enableHighAccuracy: true, maximumAge: 5000, timeout: 15000, interval: 5000 },
-        (position, error) => {
-          if (error) {
-            reportLocationError("Permite el acceso a la ubicación para compartir tu recorrido.");
-            return;
-          }
-          if (!position) return;
-          recordPosition({
-            latitude: position.coords.latitude,
-            longitude: position.coords.longitude,
-          });
-        },
-      ).then(
-        (watchId) => {
-          if (!active) {
-            void Geolocation.clearWatch({ id: watchId }).catch((error: unknown) => {
-              console.error("No se pudo detener el GPS nativo:", error);
-            });
-            return;
-          }
-          nativeWatchId = watchId;
-        },
-        (error: unknown) => {
-          const message = error instanceof Error ? error.message : String(error);
-          reportLocationError(`No se pudo iniciar el GPS: ${message}`);
-        },
-      );
-    } else {
-      browserWatchId = navigator.geolocation.watchPosition(
-        (position) =>
-          recordPosition({
-            latitude: position.coords.latitude,
-            longitude: position.coords.longitude,
-          }),
-        (error) => {
-          reportLocationError(
-            error.code === error.PERMISSION_DENIED
-              ? "Permite el acceso a la ubicación para compartir tu recorrido."
-              : "No se pudo obtener el GPS. Verifica la señal y vuelve a intentar.",
-          );
-        },
-        { enableHighAccuracy: true, maximumAge: 5000, timeout: 15000 },
-      );
-    }
+    const browserWatchId = navigator.geolocation.watchPosition(
+      (position) =>
+        recordPosition({
+          latitude: position.coords.latitude,
+          longitude: position.coords.longitude,
+        }),
+      (error) => {
+        reportLocationError(
+          error.code === error.PERMISSION_DENIED
+            ? "Permite el acceso a la ubicación para compartir tu recorrido."
+            : "No se pudo obtener el GPS. Verifica la señal y vuelve a intentar.",
+        );
+      },
+      { enableHighAccuracy: true, maximumAge: 5000, timeout: 15000 },
+    );
 
     return () => {
       active = false;
-      if (nativeWatchId) {
-        void Geolocation.clearWatch({ id: nativeWatchId }).catch((error: unknown) => {
-          console.error("No se pudo detener el GPS nativo:", error);
-        });
-      }
-      if (browserWatchId !== null) navigator.geolocation.clearWatch(browserWatchId);
+      navigator.geolocation.clearWatch(browserWatchId);
     };
   }, [activeTrackingOrderId, cashierOrders, user?.authUserId, user?.role]);
 
@@ -2868,54 +2708,16 @@ export default function App() {
     }
 
     setLoginError("");
-    const platform = Capacitor.getPlatform();
-    const isNative = Capacitor.isNativePlatform();
-    const isAndroidNative = platform === "android";
-    if (/Android/i.test(navigator.userAgent) && !isAndroidNative) {
-      setLoginError(
-        "Para iniciar sesión con Google en Android, abre la aplicación Brasseros instalada.",
-      );
-      return;
-    }
-
     setGoogleLoginLoading(true);
     try {
-      if (isAndroidNative) {
-        const clientId = import.meta.env.VITE_GOOGLE_WEB_CLIENT_ID?.trim();
-        if (!clientId) {
-          throw new Error(
-            "Falta VITE_GOOGLE_WEB_CLIENT_ID. Configura el ID de cliente web de Google y recompila la app.",
-          );
-        }
-
-        await initializeNativeGoogleSignIn(clientId);
-        const nonce = createGoogleNonce();
-        const hashedNonce = await hashGoogleNonce(nonce);
-        const result = await GoogleSignIn.signIn({ nonce: hashedNonce });
-        const { error } = await client.auth.signInWithIdToken({
-          provider: "google",
-          token: result.idToken,
-          nonce,
-        });
-        if (error) throw error;
-        return;
-      }
-
       const { data, error } = await client.auth.signInWithOAuth({
         provider: "google",
         options: {
           redirectTo: getAuthRedirectUrl(),
           queryParams: { prompt: "select_account" },
-          ...(isNative ? { skipBrowserRedirect: true } : {}),
         },
       });
       if (error) throw error;
-      if (isNative) {
-        if (!data.url) {
-          throw new Error("Supabase no devolvió la URL para iniciar sesión.");
-        }
-        await Browser.open({ url: data.url });
-      }
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       setLoginError(`No se pudo iniciar sesión con Google: ${message}`);
