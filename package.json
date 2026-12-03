@@ -8,6 +8,7 @@
     "build": "vite build",
     "preview": "vite preview",
     "format": "oxfmt",
+    "supabase:keep-active": "node scripts/keep-supabase-active.mjs",
     "cap:sync": "npm run build && cap sync android",
     "cap:open:android": "cap open android",
     "cap:run:android": "cap run android"

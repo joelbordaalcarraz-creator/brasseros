@@ -10,6 +10,11 @@ import { optimizeProductImageToWebp } from "./lib/optimize-product-image";
 import GoogleMapLocation from "./components/GoogleMapLocation";
 import type { Coordinates } from "./components/GoogleMapLocation";
 
+const restaurantCoordinates: Coordinates = {
+  latitude: -13.158810620682432,
+  longitude: -74.22369726780046,
+};
+
 type IconName =
   | "bag"
   | "pin"
@@ -136,6 +141,37 @@ function Icon({
     >
       {paths[name]}
     </svg>
+  );
+}
+
+function AdminSidebar({
+  activeSection,
+  onSelect,
+}: {
+  activeSection: AdminSection;
+  onSelect: (section: AdminSection) => void;
+}) {
+  const items: { section: AdminSection; label: string; icon: IconName }[] = [
+    { section: "income", label: "Ingresos", icon: "card" },
+    { section: "catalog", label: "Administrar carta", icon: "bag" },
+    { section: "cash", label: "Administra tu caja", icon: "cash" },
+  ];
+
+  return (
+    <nav className="admin-sidebar" aria-label="Menú de administración">
+      {items.map((item) => (
+        <button
+          key={item.section}
+          type="button"
+          className={activeSection === item.section ? "active" : ""}
+          aria-current={activeSection === item.section ? "page" : undefined}
+          onClick={() => onSelect(item.section)}
+        >
+          <Icon name={item.icon} size={18} />
+          {item.label}
+        </button>
+      ))}
+    </nav>
   );
 }
 
@@ -367,7 +403,14 @@ type CashierOrder = {
   courierId?: string | null;
   deliveryLocation?: Coordinates | null;
 };
-type CashClose = { id: number; total: number; orderCount: number; closedAt: string };
+type CashClose = {
+  id: number;
+  total: number;
+  orderCount: number;
+  closedAt: string;
+  closedAtIso?: string;
+};
+type AdminSection = "income" | "catalog" | "cash";
 type CourierAccount = { id: string; email: string; first_name: string; last_name: string };
 type RecordedLocation = Coordinates & { recordedAt: string };
 type DatabaseOrderItem = { product_name: string; quantity: number; unit_price: number };
@@ -542,8 +585,32 @@ function isCashClose(value: unknown): value is CashClose {
     "orderCount" in value &&
     typeof value.orderCount === "number" &&
     "closedAt" in value &&
-    typeof value.closedAt === "string"
+    typeof value.closedAt === "string" &&
+    (!("closedAtIso" in value) || typeof value.closedAtIso === "string")
   );
+}
+
+function peruDateKey(date: Date): string {
+  const parts = new Intl.DateTimeFormat("en-US", {
+    timeZone: "America/Lima",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).formatToParts(date);
+  const part = (type: Intl.DateTimeFormatPartTypes) =>
+    parts.find((item) => item.type === type)?.value ?? "";
+  return `${part("year")}-${part("month")}-${part("day")}`;
+}
+
+function cashCloseDateKey(closure: CashClose): string | null {
+  if (closure.closedAtIso) {
+    const date = new Date(closure.closedAtIso);
+    if (!Number.isNaN(date.getTime())) return peruDateKey(date);
+  }
+
+  const localDate = closure.closedAt.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})/);
+  if (!localDate) return null;
+  return `${localDate[3]}-${localDate[2].padStart(2, "0")}-${localDate[1].padStart(2, "0")}`;
 }
 
 function finiteNumber(value: unknown): number | null {
@@ -1218,10 +1285,7 @@ function ExternalCourierDeliveryPage({ token }: { token: string }) {
     order.delivery_longitude !== null &&
     order.delivery_longitude !== undefined;
   const googleMapsUrl = hasCoordinates
-    ? `https://www.google.com/maps/dir/?api=1&destination=${order.delivery_latitude},${order.delivery_longitude}&travelmode=driving`
-    : null;
-  const wazeUrl = hasCoordinates
-    ? `https://waze.com/ul?ll=${order.delivery_latitude}%2C${order.delivery_longitude}&navigate=yes`
+    ? `https://www.google.com/maps/dir/?api=1&origin=${restaurantCoordinates.latitude},${restaurantCoordinates.longitude}&destination=${order.delivery_latitude},${order.delivery_longitude}&travelmode=driving`
     : null;
 
   return (
@@ -1356,15 +1420,11 @@ function ExternalCourierDeliveryPage({ token }: { token: string }) {
                 </div>
               </section>
 
-              {order.status === "onTheWay" && googleMapsUrl && wazeUrl && (
+              {order.status === "onTheWay" && googleMapsUrl && (
                 <nav className="courier-link-navigation" aria-label="Abrir navegación">
                   <a href={googleMapsUrl} target="_blank" rel="noopener noreferrer">
                     <Icon name="pin" size={16} />
                     GOOGLE MAPS
-                  </a>
-                  <a href={wazeUrl} target="_blank" rel="noopener noreferrer">
-                    <Icon name="arrow" size={16} />
-                    WAZE
                   </a>
                 </nav>
               )}
@@ -1442,6 +1502,9 @@ export default function App() {
   const [orderDataLoading, setOrderDataLoading] = useState(false);
   const [orderDataError, setOrderDataError] = useState("");
   const [orderRefreshVersion, setOrderRefreshVersion] = useState(0);
+  const [orderSoundEnabled, setOrderSoundEnabled] = useState(false);
+  const orderSoundEnabledRef = useRef(false);
+  const observedCashierOrdersRef = useRef<{ owner: string; ids: Set<number> } | null>(null);
   const [courierAccounts, setCourierAccounts] = useState<CourierAccount[]>([]);
   const [couriersLoading, setCouriersLoading] = useState(false);
   const [selectedCourierByOrder, setSelectedCourierByOrder] = useState<Record<number, string>>({});
@@ -1464,6 +1527,13 @@ export default function App() {
   const [profileStorageError, setProfileStorageError] = useState(loadedCustomerProfile.error);
   const [cashCloseModalOpen, setCashCloseModalOpen] = useState(false);
   const [adminOrdersOpen, setAdminOrdersOpen] = useState(false);
+  const [adminSection, setAdminSection] = useState<AdminSection>("income");
+  const [incomeYear, setIncomeYear] = useState(() => peruDateKey(new Date()).slice(0, 4));
+  const [incomeStartDate, setIncomeStartDate] = useState(() => {
+    const today = peruDateKey(new Date());
+    return `${today.slice(0, 7)}-01`;
+  });
+  const [incomeEndDate, setIncomeEndDate] = useState(() => peruDateKey(new Date()));
   const [loginError, setLoginError] = useState("");
   const [step, setStep] = useState(1);
   const [payment, setPayment] = useState<PaymentMethod>("Yape");
@@ -1510,6 +1580,34 @@ export default function App() {
     (order) => order.status === "delivered" && !closedOrderIds.has(order.id),
   );
   const cashCloseTotal = deliveredOrders.reduce((total, order) => total + order.total, 0);
+  const currentPeruDate = peruDateKey(new Date());
+  const datedCashClosures = cashClosures.flatMap((closure) => {
+    const dateKey = cashCloseDateKey(closure);
+    return dateKey ? [{ closure, dateKey }] : [];
+  });
+  const monthlyIncome = datedCashClosures
+    .filter(({ dateKey }) => dateKey.startsWith(currentPeruDate.slice(0, 7)))
+    .reduce((total, { closure }) => total + closure.total, 0);
+  const annualIncome = datedCashClosures
+    .filter(({ dateKey }) => dateKey.startsWith(`${incomeYear}-`))
+    .reduce((total, { closure }) => total + closure.total, 0);
+  const isIncomeRangeValid =
+    Boolean(incomeStartDate && incomeEndDate) && incomeStartDate <= incomeEndDate;
+  const incomeRangeTotal = isIncomeRangeValid
+    ? datedCashClosures
+        .filter(
+          ({ dateKey }) => dateKey >= incomeStartDate && dateKey <= incomeEndDate,
+        )
+        .reduce((total, { closure }) => total + closure.total, 0)
+    : null;
+  const incomeYearOptions = Array.from(
+    new Set([
+      ...datedCashClosures.map(({ dateKey }) => dateKey.slice(0, 4)),
+      ...Array.from({ length: 6 }, (_, index) =>
+        String(Number(currentPeruDate.slice(0, 4)) - index),
+      ),
+    ]),
+  ).sort((left, right) => Number(right) - Number(left));
   const filtered = products.filter(
     (p) =>
       (category === "Todos" || p.category === category) &&
@@ -1735,6 +1833,7 @@ export default function App() {
         requestedUserId = null;
         setUser(null);
         setAdminOrdersOpen(false);
+        setAdminSection("income");
         setCustomerCoordinates(null);
         setDeliveryQuote(null);
         setActiveTrackingOrderId(null);
@@ -1863,6 +1962,9 @@ export default function App() {
         }
 
         let orders = data.map(mapDatabaseOrder);
+        if (activeUser.role === "caja" || activeUser.role === "admin") {
+          observeCashierOrders(orders, `${activeUser.authUserId}:${activeUser.role}`);
+        }
         const deliveryOrderIds = orders
           .filter((order) => order.fulfillment === "delivery")
           .map((order) => order.id);
@@ -1943,6 +2045,7 @@ export default function App() {
                 total: Number(closure.total),
                 orderCount: Number(closure.order_count),
                 closedAt: new Date(String(closure.closed_at)).toLocaleString("es-PE"),
+                closedAtIso: String(closure.closed_at),
               })),
             );
           }
@@ -2213,6 +2316,59 @@ export default function App() {
     setToast(message);
     window.setTimeout(() => setToast(""), 3000);
   }
+
+  function speakOrderNotice(message: string) {
+    const speech = new SpeechSynthesisUtterance(message);
+    speech.lang = "es-PE";
+    speech.onerror = (event) => {
+      if (event.error === "canceled" || event.error === "interrupted") return;
+      orderSoundEnabledRef.current = false;
+      setOrderSoundEnabled(false);
+      notify("No se pudo reproducir el aviso de voz. Actívalo nuevamente.");
+    };
+    window.speechSynthesis.speak(speech);
+  }
+
+  function observeCashierOrders(orders: CashierOrder[], owner: string) {
+    const observed = observedCashierOrdersRef.current;
+    if (!observed || observed.owner !== owner) {
+      observedCashierOrdersRef.current = {
+        owner,
+        ids: new Set(orders.map((order) => order.id)),
+      };
+      return;
+    }
+
+    for (const order of orders) {
+      if (observed.ids.has(order.id)) continue;
+      observed.ids.add(order.id);
+      if (orderSoundEnabledRef.current) {
+        speakOrderNotice("Tienes un pedido, BRASSEROS.");
+      }
+    }
+  }
+
+  function toggleOrderSound() {
+    if (!window.speechSynthesis) {
+      notify("Este navegador no permite avisos de voz para pedidos.");
+      return;
+    }
+
+    const enabled = !orderSoundEnabledRef.current;
+    orderSoundEnabledRef.current = enabled;
+    setOrderSoundEnabled(enabled);
+    window.speechSynthesis.cancel();
+    if (enabled) speakOrderNotice("Avisos de pedidos activados.");
+  }
+
+  useEffect(() => {
+    if (supabase || (user?.role !== "caja" && user?.role !== "admin")) return;
+    observeCashierOrders(
+      cashierOrders,
+      `${user.authUserId ?? "local"}:${user.role}`,
+    );
+  }, [user?.authUserId, user?.role, cashierOrders]);
+
   useEffect(() => {
     if (supabase) return;
     if (
@@ -2714,6 +2870,7 @@ export default function App() {
   async function logout() {
     setModal(null);
     setAdminOrdersOpen(false);
+    setAdminSection("income");
     setCustomerCoordinates(null);
     setDeliveryQuote(null);
     setActiveTrackingOrderId(null);
@@ -2950,12 +3107,14 @@ export default function App() {
       return;
     }
     const orderIds = deliveredOrders.map((order) => order.id);
+    const closedAt = new Date();
     setCashClosures((closures) => [
       {
         id: Date.now(),
         total: cashCloseTotal,
         orderCount: deliveredOrders.length,
-        closedAt: new Date().toLocaleString("es-PE"),
+        closedAt: closedAt.toLocaleString("es-PE"),
+        closedAtIso: closedAt.toISOString(),
       },
       ...closures,
     ]);
@@ -3591,6 +3750,11 @@ export default function App() {
   const hasManagementLayout = user.role === "admin" || user.role === "gerente";
   const showManagementPanel = hasManagementLayout && !(user.role === "admin" && adminOrdersOpen);
 
+  function selectAdminSection(section: AdminSection) {
+    setAdminSection(section);
+    setAdminOrdersOpen(section === "cash");
+  }
+
   return (
     <div
       className={
@@ -3887,7 +4051,7 @@ export default function App() {
               </span>
             </a>
             {user.role === "admin" ? (
-              <button className="text-button" onClick={() => setAdminOrdersOpen(false)}>
+              <button className="text-button" onClick={() => selectAdminSection("income")}>
                 Volver a administración <Icon name="arrow" size={16} />
               </button>
             ) : (
@@ -3896,7 +4060,11 @@ export default function App() {
               </button>
             )}
           </header>
-          <main className="cashier-dashboard">
+          <main className={user.role === "admin" ? "admin-cash-layout" : "cashier-dashboard"}>
+            {user.role === "admin" && (
+              <AdminSidebar activeSection="cash" onSelect={selectAdminSection} />
+            )}
+            <div className={user.role === "admin" ? "admin-cash-content" : undefined}>
             <div className="cashier-title">
               <span className="eyebrow">GESTIÓN DE PEDIDOS</span>
               <h1>Panel de caja</h1>
@@ -3923,14 +4091,24 @@ export default function App() {
                   <h2>Pedidos</h2>
                   <p>{cashierOrders.length} pedidos registrados</p>
                 </div>
-                <button
-                  className="secondary"
-                  type="button"
-                  onClick={() => setOrderRefreshVersion((version) => version + 1)}
-                  disabled={orderDataLoading}
-                >
-                  {orderDataLoading ? "Actualizando..." : "Actualizar pedidos"}
-                </button>
+                <div className="cashier-section-heading-actions">
+                  <button
+                    className="secondary"
+                    type="button"
+                    onClick={toggleOrderSound}
+                    aria-pressed={orderSoundEnabled}
+                  >
+                    {orderSoundEnabled ? "Desactivar avisos" : "Activar avisos de voz"}
+                  </button>
+                  <button
+                    className="secondary"
+                    type="button"
+                    onClick={() => setOrderRefreshVersion((version) => version + 1)}
+                    disabled={orderDataLoading}
+                  >
+                    {orderDataLoading ? "Actualizando..." : "Actualizar pedidos"}
+                  </button>
+                </div>
               </div>
               {orderDataLoading && cashierOrders.length === 0 ? (
                 <div className="cashier-empty">
@@ -4162,6 +4340,7 @@ export default function App() {
                 ))}
               </section>
             )}
+          </div>
           </main>
           {cashCloseModalOpen && (
             <div
@@ -4399,11 +4578,6 @@ export default function App() {
                   <small>{user.role === "gerente" ? "PANEL GERENTE" : "ADMINISTRACIÓN"}</small>
                 </span>
               </a>
-              {user.role === "admin" && (
-                <button className="secondary" onClick={() => setAdminOrdersOpen(true)}>
-                  Gestionar pedidos
-                </button>
-              )}
               <button className="text-button" onClick={() => void logout()}>
                 Cerrar sesión <Icon name="arrow" size={16} />
               </button>
@@ -4416,7 +4590,9 @@ export default function App() {
           <section
             className={
               showManagementPanel
-                ? "admin-panel-view"
+                ? user.role === "admin"
+                  ? "admin-panel-view admin-console"
+                  : "admin-panel-view"
                 : `modal ${
                     modal === "cart"
                       ? "cart-modal"
@@ -4447,6 +4623,14 @@ export default function App() {
                 <Icon name="close" />
               </button>
             )}
+            {showManagementPanel && user.role === "admin" && (
+              <AdminSidebar activeSection={adminSection} onSelect={selectAdminSection} />
+            )}
+            <div
+              className={
+                showManagementPanel && user.role === "admin" ? "admin-console-content" : undefined
+              }
+            >
             {modal === "profile" && (
               <>
                 <span className="eyebrow">TUS DATOS PARA EL PEDIDO</span>
@@ -4571,7 +4755,6 @@ export default function App() {
                           ? customerPickupTrackingSteps
                           : customerTrackingSteps;
                       const liveLocation = deliveryLocations[order.id];
-                      const mapOrigin = liveLocation || order.deliveryLocation;
                       const currentTrackingIndex = trackingSteps.findIndex(
                         ({ status }) => status === order.status,
                       );
@@ -4614,22 +4797,14 @@ export default function App() {
                           <small>
                             {order.address} · Pago: {order.payment || "No especificado"}
                           </small>
-                          {order.fulfillment === "delivery" && mapOrigin && (
+                          {order.fulfillment === "delivery" && order.deliveryLocation && (
                             <>
                               <p className="customer-order-tracking-title">
-                                {liveLocation
-                                  ? "Ubicación actual del repartidor"
-                                  : order.courierId
-                                    ? "Ubicación de entrega · esperando GPS del repartidor"
-                                    : "Ubicación de entrega"}
+                                Ruta desde la tienda
                               </p>
                               <GoogleMapLocation
-                                origin={mapOrigin}
-                                destination={
-                                  liveLocation && order.deliveryLocation
-                                    ? order.deliveryLocation
-                                    : null
-                                }
+                                origin={restaurantCoordinates}
+                                destination={order.deliveryLocation}
                                 title={`Seguimiento del pedido ${order.id}`}
                               />
                               {liveLocation && (
@@ -4758,7 +4933,7 @@ export default function App() {
                               </button>
                               <p className="location-consent-note">
                                 {supabase
-                                  ? "Para calcular el delivery debes compartir tu GPS. Google Maps Routes calculará la distancia por calles y la tarifa; las coordenadas se guardarán con el pedido."
+                                  ? "Para calcular el delivery debes compartir tu GPS."
                                   : "La ubicación es opcional y solo se guarda en esta demostración local; no se enviará a un repartidor."}
                               </p>
                               {customerLocationError && (
@@ -4878,13 +5053,6 @@ export default function App() {
                                   : money(subtotal + shipping)}
                               </strong>
                             </div>
-                          </div>
-                          <div className="demo-box">
-                            <b>Pedido para Caja</b>
-                            <p>
-                              El método elegido solo informa cómo pagarás al recibir o recoger tu
-                              pedido. No se realizará un cobro en línea.
-                            </p>
                           </div>
                         </>
                       )}
@@ -5076,7 +5244,78 @@ export default function App() {
                 </section>
               </>
             )}
-            {user.role === "admin" && (
+            {user.role === "admin" && adminSection === "income" && (
+              <section className="admin-income-section" aria-labelledby="admin-income-title">
+                <div className="admin-income-heading">
+                  <div>
+                    <span className="eyebrow">RESUMEN FINANCIERO</span>
+                    <h2 id="admin-income-title">Ingresos registrados</h2>
+                    <p>Totales de cierres de caja realizados, según la fecha del cierre.</p>
+                  </div>
+                  {orderDataLoading && <span role="status">Actualizando ingresos...</span>}
+                </div>
+                {orderDataError && (
+                  <p className="form-error" role="alert">
+                    {orderDataError}
+                  </p>
+                )}
+                <div className="admin-income-cards">
+                  <article className="admin-income-card">
+                    <span>Ingresos de este mes</span>
+                    <strong>{money(monthlyIncome)}</strong>
+                  </article>
+                  <article className="admin-income-card">
+                    <label htmlFor="admin-income-year">Ingresos del año</label>
+                    <select
+                      id="admin-income-year"
+                      value={incomeYear}
+                      onChange={(event) => setIncomeYear(event.currentTarget.value)}
+                    >
+                      {incomeYearOptions.map((year) => (
+                        <option key={year} value={year}>
+                          {year}
+                        </option>
+                      ))}
+                    </select>
+                    <strong>{money(annualIncome)}</strong>
+                  </article>
+                </div>
+                <div className="admin-income-range">
+                  <h3>Consultar por rango de fechas</h3>
+                  <div className="admin-income-filters">
+                    <label>
+                      Desde
+                      <input
+                        type="date"
+                        value={incomeStartDate}
+                        onChange={(event) => setIncomeStartDate(event.currentTarget.value)}
+                      />
+                    </label>
+                    <label>
+                      Hasta
+                      <input
+                        type="date"
+                        value={incomeEndDate}
+                        onChange={(event) => setIncomeEndDate(event.currentTarget.value)}
+                      />
+                    </label>
+                  </div>
+                  {incomeRangeTotal === null ? (
+                    <p className="form-error" role="alert">
+                      La fecha inicial debe ser anterior o igual a la fecha final.
+                    </p>
+                  ) : (
+                    <div className="admin-income-range-total">
+                      <span>
+                        Total del {incomeStartDate} al {incomeEndDate}
+                      </span>
+                      <strong>{money(incomeRangeTotal)}</strong>
+                    </div>
+                  )}
+                </div>
+              </section>
+            )}
+            {user.role === "admin" && adminSection === "catalog" && (
               <>
                 <span className="eyebrow">PANEL DE ADMINISTRADOR</span>
                 <h2>Administra tu carta.</h2>
@@ -5263,6 +5502,7 @@ export default function App() {
                 </div>
               </>
             )}
+            </div>
           </section>
         </main>
         </>

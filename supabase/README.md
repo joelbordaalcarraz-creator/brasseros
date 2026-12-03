@@ -1,5 +1,16 @@
 # Configuración de Supabase
 
+## Mantener actividad en Supabase
+
+El workflow [keep-supabase-active.yml](../.github/workflows/keep-supabase-active.yml) ejecuta diariamente una consulta de solo lectura a `public.products`, usando la clave pública anon y respetando RLS. Para activarlo, en GitHub abre **Settings → Secrets and variables → Actions → New repository secret** y agrega:
+
+- `SUPABASE_URL`: URL del proyecto Supabase.
+- `SUPABASE_ANON_KEY`: clave pública `anon`/publishable del proyecto. No uses `service_role`.
+
+El workflow corre a las 12:17 UTC y también se puede iniciar manualmente desde **Actions → Keep Supabase active → Run workflow**. GitHub Actions debe estar habilitado y el workflow debe estar en la rama predeterminada. Para probarlo localmente, define esas dos variables de entorno y ejecuta `npm run supabase:keep-active`.
+
+Esta consulta liviana puede evitar la pausa por inactividad en proyectos cuyo plan la aplica, pero no garantiza disponibilidad ni evita límites, mantenimiento o suspensión por otras causas.
+
 ## Google OAuth
 
 1. En Google Cloud Console, crea un cliente OAuth de tipo **Web application**.
