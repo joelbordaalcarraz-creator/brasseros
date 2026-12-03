@@ -12,7 +12,7 @@ npm run cap:sync
 npm run cap:open:android
 ```
 
-En **Supabase → Authentication → URL Configuration → Redirect URLs**, agrega también `com.brasseros.app://auth/callback` para que Google OAuth, confirmación de correo y recuperación de contraseña puedan volver a la app. Conserva los orígenes web de producción y desarrollo que ya uses.
+En **Supabase → Authentication → URL Configuration → Redirect URLs**, agrega también `com.brasseros.app://auth/callback` para que la confirmación de correo y la recuperación de contraseña puedan volver a la app. Conserva los orígenes web de producción y desarrollo que ya uses. El inicio de sesión Android con Google usa el selector nativo y no depende de este callback.
 
 En Android Studio, abre **Build → Build Bundle(s) / APK(s) → Build APK(s)** para generar un APK de prueba. Para distribuir en Google Play, usa **Build → Generate Signed Bundle / APK** y sigue el asistente para crear un Android App Bundle firmado.
 

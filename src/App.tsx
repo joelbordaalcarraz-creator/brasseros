@@ -4,6 +4,7 @@ import { App as CapacitorApp } from "@capacitor/app";
 import { Browser } from "@capacitor/browser";
 import { Capacitor } from "@capacitor/core";
 import { Geolocation } from "@capacitor/geolocation";
+import { GoogleSignIn } from "@capawesome/capacitor-google-sign-in";
 import type { User as SupabaseAuthUser } from "@supabase/supabase-js";
 import { isSupabaseConfigured, supabase } from "./lib/supabase";
 import { optimizeProductImageToWebp } from "./lib/optimize-product-image";
@@ -350,6 +351,7 @@ function CategoryIcon({ type }: { type: string }) {
 const money = (n: number) => `S/ ${n.toFixed(2)}`;
 const deliveryMoney = (n: number) => `S/ ${n}`;
 const nativeAuthRedirectUrl = "com.brasseros.app://auth/callback";
+let googleSignInInitialization: Promise<void> | null = null;
 const productImageMimeTypes = new Set(["image/jpeg", "image/png", "image/webp"]);
 const productImageMaxBytes = 5 * 1024 * 1024;
 type Cart = Record<number, number>;
@@ -934,6 +936,29 @@ function readImageAsDataUrl(file: File): Promise<string> {
 
 function getAuthRedirectUrl(): string {
   return Capacitor.isNativePlatform() ? nativeAuthRedirectUrl : window.location.origin;
+}
+
+async function initializeNativeGoogleSignIn(clientId: string) {
+  if (!googleSignInInitialization) {
+    googleSignInInitialization = GoogleSignIn.initialize({ clientId });
+  }
+  try {
+    await googleSignInInitialization;
+  } catch (error) {
+    googleSignInInitialization = null;
+    throw error;
+  }
+}
+
+function createGoogleNonce(): string {
+  return Array.from(crypto.getRandomValues(new Uint8Array(32)), (byte) =>
+    byte.toString(16).padStart(2, "0"),
+  ).join("");
+}
+
+async function hashGoogleNonce(nonce: string): Promise<string> {
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(nonce));
+  return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("");
 }
 
 async function getCurrentCoordinates(): Promise<Coordinates> {
@@ -2843,8 +2868,10 @@ export default function App() {
     }
 
     setLoginError("");
+    const platform = Capacitor.getPlatform();
     const isNative = Capacitor.isNativePlatform();
-    if (/Android/i.test(navigator.userAgent) && !isNative) {
+    const isAndroidNative = platform === "android";
+    if (/Android/i.test(navigator.userAgent) && !isAndroidNative) {
       setLoginError(
         "Para iniciar sesión con Google en Android, abre la aplicación Brasseros instalada.",
       );
@@ -2852,12 +2879,32 @@ export default function App() {
     }
 
     setGoogleLoginLoading(true);
-    const redirectTo = isNative ? nativeAuthRedirectUrl : window.location.origin;
     try {
+      if (isAndroidNative) {
+        const clientId = import.meta.env.VITE_GOOGLE_WEB_CLIENT_ID?.trim();
+        if (!clientId) {
+          throw new Error(
+            "Falta VITE_GOOGLE_WEB_CLIENT_ID. Configura el ID de cliente web de Google y recompila la app.",
+          );
+        }
+
+        await initializeNativeGoogleSignIn(clientId);
+        const nonce = createGoogleNonce();
+        const hashedNonce = await hashGoogleNonce(nonce);
+        const result = await GoogleSignIn.signIn({ nonce: hashedNonce });
+        const { error } = await client.auth.signInWithIdToken({
+          provider: "google",
+          token: result.idToken,
+          nonce,
+        });
+        if (error) throw error;
+        return;
+      }
+
       const { data, error } = await client.auth.signInWithOAuth({
         provider: "google",
         options: {
-          redirectTo,
+          redirectTo: getAuthRedirectUrl(),
           queryParams: { prompt: "select_account" },
           ...(isNative ? { skipBrowserRedirect: true } : {}),
         },
@@ -2867,19 +2914,13 @@ export default function App() {
         if (!data.url) {
           throw new Error("Supabase no devolvió la URL para iniciar sesión.");
         }
-        const requestedRedirect = new URL(data.url).searchParams.get("redirect_to");
-        if (requestedRedirect !== nativeAuthRedirectUrl) {
-          throw new Error(
-            "Supabase no configuró el retorno a Brasseros. Revisa la URI nativa en Redirect URLs del proyecto conectado.",
-          );
-        }
         await Browser.open({ url: data.url });
-        setGoogleLoginLoading(false);
       }
     } catch (error) {
-      setGoogleLoginLoading(false);
       const message = error instanceof Error ? error.message : String(error);
       setLoginError(`No se pudo iniciar sesión con Google: ${message}`);
+    } finally {
+      setGoogleLoginLoading(false);
     }
   }
   async function logout() {

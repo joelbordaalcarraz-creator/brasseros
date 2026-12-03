@@ -15,12 +15,13 @@ Esta consulta liviana puede evitar la pausa por inactividad en proyectos cuyo pl
 
 1. En Google Cloud Console, crea un cliente OAuth de tipo **Web application**.
 2. Copia el **Client ID** y el **Client secret** que Google genera. En Supabase, abre **Authentication → Sign In / Providers → Google**, habilita Google y pega esos valores. Supabase muestra el callback URL de tu proyecto, normalmente `https://<project-ref>.supabase.co/auth/v1/callback`; añádelo en Google Cloud como **Authorized redirect URI**.
-3. En **Supabase → Authentication → URL Configuration**, establece como **Site URL** `https://brasseros.vercel.app`. En **Redirect URLs**, añade los orígenes web exactos que uses (`https://brasseros.vercel.app` y, para desarrollo, `http://localhost:8443`) y la URI nativa exacta `com.brasseros.app://auth/callback`. Hazlo en el mismo proyecto cuyo Project URL está en `VITE_SUPABASE_URL`; si no, Supabase puede usar el Site URL de respaldo y dejar el login en la web. Evita comodines amplios. La URI autorizada en Google Cloud debe seguir siendo el callback de Supabase del paso 2, no la URI nativa.
+3. En **Supabase → Authentication → URL Configuration**, establece como **Site URL** `https://brasseros.vercel.app`. En **Redirect URLs**, añade los orígenes web exactos que uses (`https://brasseros.vercel.app` y, para desarrollo, `http://localhost:8443`) y la URI nativa exacta `com.brasseros.app://auth/callback` para confirmación de correo y recuperación de contraseña. Hazlo en el mismo proyecto cuyo Project URL está en `VITE_SUPABASE_URL`. Evita comodines amplios. La URI autorizada en Google Cloud debe seguir siendo el callback de Supabase del paso 2, no la URI nativa.
 4. En **Project Settings → API**, copia el Project URL y la clave pública `anon`/`publishable` al archivo `.env` de la raíz:
 
    ```dotenv
    VITE_SUPABASE_URL=https://tu-project-ref.supabase.co
    VITE_SUPABASE_ANON_KEY=tu-clave-publica
+   VITE_GOOGLE_WEB_CLIENT_ID=tu-client-id-web.apps.googleusercontent.com
    ```
 
 5. Guarda `.env` y reinicia el servidor de desarrollo. Abre la app, pulsa **Continuar con Google** y acepta la cuenta.
@@ -75,7 +76,7 @@ Para actualizar un proyecto existente, ejecuta `courier-pin-security-migration.s
 
 En la pantalla de acceso se puede crear una cuenta con nombres, apellidos, correo y contraseña, o continuar con Google. Una cuenta nueva comienza como `customer`; si Supabase tiene activada la confirmación de correo, la persona debe confirmar su dirección antes de iniciar sesión.
 
-La app Android usa PKCE para OAuth y solo intercambia códigos de autorización; no acepta tokens de sesión recibidos en el enlace de retorno. Google abre temporalmente una pestaña del navegador y muestra el selector de cuentas; al terminar debe regresar a Brasseros. Si se queda en `brasseros.vercel.app`, revisa que la URI nativa esté en **Redirect URLs** del mismo proyecto Supabase configurado en el APK. El esquema URI personalizado aún puede ser interceptado por otra app instalada y causar una interrupción del retorno; para eliminar ese riesgo residual, configura Android App Links verificados con el dominio de producción y las huellas SHA-256 de firma antes de migrar el callback.
+Android usa el selector nativo de Google Credential Manager y entrega el ID token directamente a Supabase; el acceso no abre Vercel ni un navegador. Para configurarlo, define `VITE_GOOGLE_WEB_CLIENT_ID` con el Client ID **Web** de Google y crea en el mismo proyecto de Google Cloud un cliente OAuth **Android** para el paquete `com.brasseros.app` y la huella SHA-1 de firma. Añade el Client ID Android junto al Client ID Web en **Supabase → Authentication → Sign In / Providers → Google → Client IDs**. Para builds de depuración, obtén la huella con `cd android` y `.\gradlew.bat signingReport`; para publicar, registra también la huella del certificado release/Play Store. El esquema `com.brasseros.app://auth/callback` sigue usándose para confirmación de correo y recuperación de contraseña.
 
 El panel gerente permite invitar cuentas nuevas como `cashier`, `admin` o `delivery`, o cambiar el rol de una cuenta existente buscándola por correo. La lista muestra las cuentas de Caja, Administración y Reparto.
 
